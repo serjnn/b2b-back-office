@@ -218,15 +218,34 @@ public class ReportingService {
 
     @Transactional(readOnly = true)
     public FunnelReportResponse getFunnelAnalytics() {
-        Map<String, Long> countsByStatus = new LinkedHashMap<>();
-        jdbcTemplate.query(
-                "SELECT status, COUNT(*) AS cnt FROM deals.deals GROUP BY status ORDER BY status",
-                rs -> {
-                    countsByStatus.put(rs.getString("status"), rs.getLong("cnt"));
-                }
-        );
+        return getFunnelAnalytics(null);
+    }
 
-        String summarySql = STAGE_DURATIONS_CTE + """
+    @Transactional(readOnly = true)
+    public FunnelReportResponse getFunnelAnalytics(String managerTabNumber) {
+        String effectiveTab = managerTabNumber != null && !managerTabNumber.isBlank()
+                ? managerTabNumber.trim()
+                : null;
+
+        Map<String, Long> countsByStatus = new LinkedHashMap<>();
+        if (effectiveTab != null) {
+            jdbcTemplate.query(
+                    "SELECT status, COUNT(*) AS cnt FROM deals.deals WHERE manager_tab_number = ? GROUP BY status ORDER BY status",
+                    rs -> {
+                        countsByStatus.put(rs.getString("status"), rs.getLong("cnt"));
+                    },
+                    effectiveTab
+            );
+        } else {
+            jdbcTemplate.query(
+                    "SELECT status, COUNT(*) AS cnt FROM deals.deals GROUP BY status ORDER BY status",
+                    rs -> {
+                        countsByStatus.put(rs.getString("status"), rs.getLong("cnt"));
+                    }
+            );
+        }
+
+        StringBuilder summarySql = new StringBuilder(STAGE_DURATIONS_CTE).append("""
                 SELECT
                     COUNT(*) AS total_deals,
                     COALESCE(AVG(COALESCE(sd.docs_stage_hours, 0.0)), 0.0) AS avg_docs_hours,
@@ -243,10 +262,25 @@ public class ReportingService {
                     END), 0) AS sla_breached
                 FROM deals.deals d
                 LEFT JOIN stage_durations sd ON sd.deal_id = d.deal_id
-                """;
+                """);
+
+        Object[] params;
+        if (effectiveTab != null) {
+            summarySql.append(" WHERE d.manager_tab_number = ? ");
+            params = new Object[]{
+                    properties.slaMaxTotalCycleDays(),
+                    properties.slaMaxDocsStageHours(),
+                    effectiveTab
+            };
+        } else {
+            params = new Object[]{
+                    properties.slaMaxTotalCycleDays(),
+                    properties.slaMaxDocsStageHours()
+            };
+        }
 
         return jdbcTemplate.queryForObject(
-                summarySql,
+                summarySql.toString(),
                 (rs, rowNum) -> new FunnelReportResponse(
                         rs.getLong("total_deals"),
                         countsByStatus,
@@ -256,8 +290,7 @@ public class ReportingService {
                         rs.getLong("sla_breached"),
                         Instant.now()
                 ),
-                properties.slaMaxTotalCycleDays(),
-                properties.slaMaxDocsStageHours()
+                params
         );
     }
 

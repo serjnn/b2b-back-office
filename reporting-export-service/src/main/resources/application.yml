@@ -14,6 +14,9 @@ spring:
       connection-timeout: 5000
 
 corp:
+  security:
+    mock-headers-enabled: false
+    jwt-hmac-secret: ${JWT_HMAC_SECRET:}
   reporting:
     fetch-size: 500
     sxssf-row-access-window: 100
@@ -27,4 +30,6 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      probes:
+        enabled: true

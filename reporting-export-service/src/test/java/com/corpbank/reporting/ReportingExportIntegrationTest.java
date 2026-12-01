@@ -12,6 +12,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -37,6 +38,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
+@ActiveProfiles("local-mock-auth")
 @AutoConfigureMockMvc
 @Testcontainers
 class ReportingExportIntegrationTest {
@@ -123,6 +125,8 @@ class ReportingExportIntegrationTest {
             BigDecimal reqAmount = BigDecimal.valueOf(1_000_000L + i * 1000L);
             BigDecimal appAmount = "CLOSED_WON".equals(status) ? reqAmount : null;
 
+            String managerTab = (i / 2) % 2 == 0 ? "MGR001" : "MGR002";
+
             dealBatch.add(new Object[]{
                     dealId,
                     clientId,
@@ -135,7 +139,7 @@ class ReportingExportIntegrationTest {
                     status,
                     1,
                     null,
-                    "MGR001",
+                    managerTab,
                     "ANL001",
                     Timestamp.from(created),
                     Timestamp.from(afterUw),
@@ -143,7 +147,7 @@ class ReportingExportIntegrationTest {
             });
 
             historyBatch.add(new Object[]{
-                    UUID.randomUUID(), dealId, "NEW", "DOCS_PENDING", "MGR001", Timestamp.from(created), "Created"
+                    UUID.randomUUID(), dealId, "NEW", "DOCS_PENDING", managerTab, Timestamp.from(created), "Created"
             });
             if (!"DOCS_PENDING".equals(status)) {
                 historyBatch.add(new Object[]{
@@ -238,14 +242,60 @@ class ReportingExportIntegrationTest {
             assertThat(sawSlaOk).isTrue();
         }
 
-        // Verify export audit trail logged ANL007 with 5000 rows
+        // Verify export audit trail is restricted to ADMIN/AUDITOR and logged ANL007 with 5000 rows
         mockMvc.perform(get("/api/v1/reports/audit")
-                        .header("X-User-Role", "ROLE_ADMIN"))
+                        .header("X-User-Role", "ROLE_ANALYST")
+                        .header("X-User-Tab", "ANL007"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/reports/audit")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/reports/audit")
+                        .header("X-User-Role", "ROLE_AUDITOR")
+                        .header("X-User-Tab", "AUD001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].actor").value("ANL007"))
                 .andExpect(jsonPath("$[0].rowsExported").value(TOTAL_ROWS));
 
-        // Verify funnel SLA analytics
+        // Verify manager scoping on /deals/export and /funnel (IDOR isolation)
+        MvcResult mgrExport = mockMvc.perform(get("/api/v1/reports/deals/export")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
+                .andExpect(status().isOk())
+                .andReturn();
+        try (XSSFWorkbook mgrWb = new XSSFWorkbook(new ByteArrayInputStream(mgrExport.getResponse().getContentAsByteArray()))) {
+            Sheet mgrSheet = mgrWb.getSheet("Deals Report");
+            assertThat(mgrSheet.getPhysicalNumberOfRows()).isEqualTo(TOTAL_ROWS / 2 + 1);
+            for (int r = 1; r <= TOTAL_ROWS / 2; r++) {
+                assertThat(mgrSheet.getRow(r).getCell(10).getStringCellValue()).isEqualTo("MGR001");
+            }
+        }
+
+        mockMvc.perform(get("/api/v1/reports/deals/export")
+                        .param("managerTabNumber", "MGR002")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
+                .andExpect(status().isForbidden());
+
+        MvcResult mgrFunnelResult = mockMvc.perform(get("/api/v1/reports/funnel")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
+                .andExpect(status().isOk())
+                .andReturn();
+        FunnelReportResponse mgrFunnel = objectMapper.readValue(
+                mgrFunnelResult.getResponse().getContentAsString(), FunnelReportResponse.class);
+        assertThat(mgrFunnel.totalDeals()).isEqualTo(TOTAL_ROWS / 2);
+
+        mockMvc.perform(get("/api/v1/reports/funnel")
+                        .param("managerTabNumber", "MGR002")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
+                .andExpect(status().isForbidden());
+
+        // Verify funnel SLA analytics for global analyst view
         MvcResult funnelResult = mockMvc.perform(get("/api/v1/reports/funnel")
                         .header("X-User-Role", "ROLE_ANALYST"))
                 .andExpect(status().isOk())
