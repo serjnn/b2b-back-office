@@ -51,11 +51,12 @@
   - *Notes:* Kept `@CircuitBreaker(fallbackMethod=...)` outermost around `@TimeLimiter` and `@Bulkhead` so timeouts record circuit failures and never cache `DEGRADED_FALLBACK` in Redis; consumer ignores and acks `DossierInvalidatedEvent` safely and releases idempotency lock on transient errors for DLT retry; verified 5/5 tests and live `/actuator/health` = `UP`.
 
 ## Phase 6: `reporting-export-service` (Port 8086)
-- [ ] Read-only HikariCP pool (`reporting_user`, `maximum-pool-size=10`, `read-only=true`) + streaming JDBC `fetchSize=500`
-- [ ] Streaming `SXSSFWorkbook(100)` Excel export (`GET /api/v1/reports/deals/export`) with `dispose()` in `finally` & export audit log
-- [ ] Funnel SLA analytics endpoint (`GET /api/v1/reports/funnel`)
-- [ ] 5,000-row Testcontainers PostgreSQL integration test parsing `.xlsx` + `Dockerfile`
-- [ ] Phase 6 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] Read-only HikariCP pool (`reporting_user`, `maximum-pool-size=10`, `read-only=true`) + streaming JDBC `fetchSize=500`
+- [x] Streaming `SXSSFWorkbook(100)` Excel export (`GET /api/v1/reports/deals/export`) with `dispose()` in `finally` & export audit log
+- [x] Funnel SLA analytics endpoint (`GET /api/v1/reports/funnel`)
+- [x] 5,000-row Testcontainers PostgreSQL integration test parsing `.xlsx` + `Dockerfile`
+- [x] Phase 6 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* `@Transactional(readOnly = true)` ensures PostgreSQL `autoCommit=false` for server-side cursor streaming (`fetchSize=500`); `SXSSFWorkbook(100)` streams rows directly from `ResultSet` with `dispose()`/`close()` in `finally`; verified 5,000-row `.xlsx` generation/parsing as `reporting_user` and live `/actuator/health` = `UP`.
 
 ## Phase 7: Full System Integration & End-to-End Verification
 - [ ] Build all 6 Docker images and start full stack via `docker compose up -d --build`
