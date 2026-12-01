@@ -1,0 +1,53 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: client-profile-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/corp_bank?currentSchema=client_profile}
+    username: ${DB_USERNAME:profile_user}
+    password: ${DB_PASSWORD:Pr0f1le_Usr2026!}
+    hikari:
+      maximum-pool-size: 15
+      connection-timeout: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: client_profile
+        default_batch_fetch_size: 20
+        jdbc.time_zone: UTC
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    default-schema: client_profile
+    liquibase-schema: client_profile
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:R3d1s_C@che2026!}
+      timeout: 2000ms
+
+corp:
+  client:
+    mdm-base-url: ${MDM_BASE_URL:http://localhost:8085}
+    cache-ttl: 20m
+
+spring.cloud.openfeign:
+  client:
+    config:
+      mdm-client:
+        connect-timeout: 2000
+        read-timeout: 3000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
