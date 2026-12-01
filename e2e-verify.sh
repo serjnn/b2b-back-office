@@ -22,6 +22,89 @@ json_num() {
   printf '%s' "$json" | tr -d '\r\n' | grep -oE "\"$key\":[0-9]+" | head -n 1 | cut -d':' -f2
 }
 
+compute_inn10() {
+  local p="$1"
+  local -a w=(2 4 10 3 5 9 4 6 8)
+  local s=0 i
+  for i in 0 1 2 3 4 5 6 7 8; do
+    s=$(( s + 10#${p:i:1} * w[i] ))
+  done
+  _CHK_RES="${p}$(( (s % 11) % 10 ))"
+}
+
+compute_inn12() {
+  local p="$1"
+  local -a w11=(7 2 4 10 3 5 9 4 6 8)
+  local -a w12=(3 7 2 4 10 3 5 9 4 6 8)
+  local s11=0 s12=0 i c11 p11
+  for i in 0 1 2 3 4 5 6 7 8 9; do
+    s11=$(( s11 + 10#${p:i:1} * w11[i] ))
+  done
+  c11=$(( (s11 % 11) % 10 ))
+  p11="${p}${c11}"
+  for i in 0 1 2 3 4 5 6 7 8 9 10; do
+    s12=$(( s12 + 10#${p11:i:1} * w12[i] ))
+  done
+  _CHK_RES="${p11}$(( (s12 % 11) % 10 ))"
+}
+
+compute_ogrn13() {
+  local p="$1"
+  printf '%s%d\n' "$p" $(( (10#$p % 11) % 10 ))
+}
+
+compute_ogrnip15() {
+  local p="$1"
+  printf '%s%d\n' "$p" $(( (10#$p % 13) % 10 ))
+}
+
+find_clean_inn10() {
+  local seed="$1"
+  local idx prefix
+  for ((idx = 0; idx < 100; idx++)); do
+    printf -v prefix "771%s%02d" "$seed" "$idx"
+    compute_inn10 "$prefix"
+    if [[ ! "$_CHK_RES" =~ (555|666|777|999|0000)$ ]]; then
+      printf '%s\n' "$_CHK_RES"
+      return 0
+    fi
+  done
+  echo "[FAIL] Failed to derive clean 10-digit INN" >&2
+  return 1
+}
+
+find_inn10_ending_555() {
+  local seed3="$1"
+  local idx prefix
+  for ((idx = 0; idx < 100; idx++)); do
+    printf -v prefix "77%s%02d55" "$seed3" "$idx"
+    compute_inn10 "$prefix"
+    if [[ "$_CHK_RES" == *555 ]]; then
+      printf '%s\n' "$_CHK_RES"
+      return 0
+    fi
+  done
+  echo "[FAIL] Failed to derive 10-digit INN ending 555" >&2
+  return 1
+}
+
+find_inn12_ending_555() {
+  local seed="$1"
+  local outer idx prefix
+  for outer in 0 1 2 3 4 5 6 7 8 9; do
+    for ((idx = 0; idx < 1000; idx++)); do
+      printf -v prefix "5%d%s%03d5" "$outer" "$seed" "$idx"
+      compute_inn12 "$prefix"
+      if [[ "$_CHK_RES" == *555 ]]; then
+        printf '%s\n' "$_CHK_RES"
+        return 0
+      fi
+    done
+  done
+  echo "[FAIL] Failed to derive 12-digit INN ending 555" >&2
+  return 1
+}
+
 wait_for_health() {
   local name="$1"
   local url="$2"
@@ -108,8 +191,8 @@ wait_for_health "reporting-export-service" "http://localhost:8086/actuator/healt
 # ------------------------------------------------------------------------------
 echo ""
 echo "=== Scenario A: Happy Path Legal Entity ==="
-LE_A_INN="7710${RUN_SUFFIX}11"
-LE_A_OGRN="10277${RUN_SUFFIX}0111"
+LE_A_INN=$(find_clean_inn10 "$RUN_SUFFIX")
+LE_A_OGRN=$(compute_ogrn13 "10277${RUN_SUFFIX}011")
 CLIENT_A_JSON=$(curl -sf -X POST "http://localhost:8081/api/v1/clients" \
   -H "Content-Type: application/json" \
   -H "X-User-Role: ROLE_MANAGER" \
@@ -131,6 +214,7 @@ echo "Created Legal Entity clientId=$CLIENT_A_ID"
 
 DEAL_A_JSON=$(curl -sf -X POST "http://localhost:8082/api/v1/deals" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: e2e-deal-a-${RUN_SUFFIX}" \
   -H "X-User-Role: ROLE_MANAGER" \
   -H "X-User-Tab: MGR001" \
   -d "{
@@ -173,8 +257,8 @@ echo "[PASS] Scenario A completed: DealClosedEvent delivered to ABS"
 # ------------------------------------------------------------------------------
 echo ""
 echo "=== Scenario B: Individual Entrepreneur + SPARK Warning -> Manual Review ==="
-IE_B_INN="50010${RUN_SUFFIX}555"
-IE_B_OGRN="3045001${RUN_SUFFIX}1234"
+IE_B_INN=$(find_inn12_ending_555 "$RUN_SUFFIX")
+IE_B_OGRN=$(compute_ogrnip15 "3045001${RUN_SUFFIX}123")
 CLIENT_B_JSON=$(curl -sf -X POST "http://localhost:8081/api/v1/clients" \
   -H "Content-Type: application/json" \
   -H "X-User-Role: ROLE_MANAGER" \
@@ -197,6 +281,7 @@ echo "Created IE clientId=$CLIENT_B_ID"
 
 DEAL_B_JSON=$(curl -sf -X POST "http://localhost:8082/api/v1/deals" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: e2e-deal-b-${RUN_SUFFIX}" \
   -H "X-User-Role: ROLE_MANAGER" \
   -H "X-User-Tab: MGR001" \
   -d "{
@@ -233,8 +318,8 @@ VER_B2=$(json_num "$DEAL_B_SIGN" "version")
 
 DEAL_B_CLOSED=$(curl -sf -X PATCH "http://localhost:8082/api/v1/deals/$DEAL_B_ID/status" \
   -H "Content-Type: application/json" \
-  -H "X-User-Role: ROLE_ANALYST" \
-  -H "X-User-Tab: ANL001" \
+  -H "X-User-Role: ROLE_MANAGER" \
+  -H "X-User-Tab: MGR001" \
   -d "{
     \"targetStatus\": \"CLOSED_WON\",
     \"expectedVersion\": $VER_B2,
@@ -250,8 +335,8 @@ echo "[PASS] Scenario B completed: IE manual review approved and delivered to AB
 # ------------------------------------------------------------------------------
 echo ""
 echo "=== Scenario C: Saga Rollback on Document Revocation ==="
-LE_C_INN="772${RUN_SUFFIX}555"
-LE_C_OGRN="10377${RUN_SUFFIX}5555"
+LE_C_INN=$(find_inn10_ending_555 "${RUN_SUFFIX:1:3}")
+LE_C_OGRN=$(compute_ogrn13 "10377${RUN_SUFFIX}012")
 CLIENT_C_JSON=$(curl -sf -X POST "http://localhost:8081/api/v1/clients" \
   -H "Content-Type: application/json" \
   -H "X-User-Role: ROLE_MANAGER" \
@@ -272,6 +357,7 @@ CLIENT_C_ID=$(json_str "$CLIENT_C_JSON" "clientId")
 
 DEAL_C_JSON=$(curl -sf -X POST "http://localhost:8082/api/v1/deals" \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: e2e-deal-c-${RUN_SUFFIX}" \
   -H "X-User-Role: ROLE_MANAGER" \
   -H "X-User-Tab: MGR001" \
   -d "{

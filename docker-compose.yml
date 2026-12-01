@@ -174,6 +174,8 @@ services:
     ports:
       - "8081:8081"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local-mock-auth}
+      JWT_HMAC_SECRET: ${JWT_HMAC_SECRET:-corpbank-local-compose-jwt-secret-2026-min-32-bytes}
       DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank?currentSchema=client_profile
       DB_USERNAME: profile_user
       DB_PASSWORD: Pr0f1le_Usr2026!
@@ -205,6 +207,8 @@ services:
     ports:
       - "8082:8082"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local-mock-auth}
+      JWT_HMAC_SECRET: ${JWT_HMAC_SECRET:-corpbank-local-compose-jwt-secret-2026-min-32-bytes}
       DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank?currentSchema=deals
       DB_USERNAME: deals_user
       DB_PASSWORD: D3als_Usr2026!
@@ -237,6 +241,8 @@ services:
     ports:
       - "8083:8083"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local-mock-auth}
+      JWT_HMAC_SECRET: ${JWT_HMAC_SECRET:-corpbank-local-compose-jwt-secret-2026-min-32-bytes}
       MONGO_URI: mongodb://vault_admin:V%40ultM0ngo_2026%21@corp-mongo:27017/document_vault?authSource=admin
       KAFKA_BOOTSTRAP_SERVERS: corp-kafka:29092
       MINIO_ENDPOINT: http://corp-minio:9000
@@ -274,6 +280,8 @@ services:
     ports:
       - "8084:8084"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local-mock-auth}
+      JWT_HMAC_SECRET: ${JWT_HMAC_SECRET:-corpbank-local-compose-jwt-secret-2026-min-32-bytes}
       DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank?currentSchema=audit
       DB_USERNAME: audit_user
       DB_PASSWORD: Aud1t_Usr2026!
@@ -316,6 +324,8 @@ services:
     ports:
       - "8086:8086"
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-local-mock-auth}
+      JWT_HMAC_SECRET: ${JWT_HMAC_SECRET:-corpbank-local-compose-jwt-secret-2026-min-32-bytes}
       DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank
       DB_USERNAME: reporting_user
       DB_PASSWORD: R3p0rt_Read2026!
