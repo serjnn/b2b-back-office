@@ -25,6 +25,7 @@
         <module>deal-application-service</module>
         <module>document-vault-service</module>
         <module>integration-gateway-service</module>
+        <module>reporting-export-service</module>
     </modules>
 
     <properties>

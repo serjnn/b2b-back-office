@@ -307,6 +307,33 @@ services:
     networks:
       - corp-bank-net
 
+  reporting-export-service:
+    build:
+      context: .
+      dockerfile: reporting-export-service/Dockerfile
+    container_name: corp-reporting-export
+    restart: unless-stopped
+    ports:
+      - "8086:8086"
+    environment:
+      DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank
+      DB_USERNAME: reporting_user
+      DB_PASSWORD: R3p0rt_Read2026!
+    depends_on:
+      corp-postgres:
+        condition: service_healthy
+      client-profile-service:
+        condition: service_healthy
+      deal-application-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8086/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - corp-bank-net
+
 networks:
   corp-bank-net:
     name: corp-bank-net

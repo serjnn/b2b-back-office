@@ -1,0 +1,30 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: reporting-export-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/corp_bank}
+    username: ${DB_USERNAME:reporting_user}
+    password: ${DB_PASSWORD:R3p0rt_Read2026!}
+    hikari:
+      maximum-pool-size: 10
+      read-only: true
+      connection-timeout: 5000
+
+corp:
+  reporting:
+    fetch-size: 500
+    sxssf-row-access-window: 100
+    sla-max-total-cycle-days: 5.0
+    sla-max-docs-stage-hours: 48.0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
