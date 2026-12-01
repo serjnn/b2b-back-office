@@ -228,6 +228,43 @@ services:
     networks:
       - corp-bank-net
 
+  document-vault-service:
+    build:
+      context: .
+      dockerfile: document-vault-service/Dockerfile
+    container_name: corp-document-vault
+    restart: unless-stopped
+    ports:
+      - "8083:8083"
+    environment:
+      MONGO_URI: mongodb://vault_admin:V%40ultM0ngo_2026%21@corp-mongo:27017/document_vault?authSource=admin
+      KAFKA_BOOTSTRAP_SERVERS: corp-kafka:29092
+      MINIO_ENDPOINT: http://corp-minio:9000
+      MINIO_ACCESS_KEY: minio_corp_admin
+      MINIO_SECRET_KEY: M1nI0_S3cr3t2026!
+      MINIO_BUCKET: corp-dossiers
+      CRYPTOPRO_BASE_URL: http://external-mocks-service:8085
+    depends_on:
+      corp-mongo:
+        condition: service_healthy
+      corp-minio:
+        condition: service_healthy
+      corp-minio-init:
+        condition: service_completed_successfully
+      corp-kafka:
+        condition: service_healthy
+      corp-kafka-init:
+        condition: service_completed_successfully
+      external-mocks-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8083/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - corp-bank-net
+
 networks:
   corp-bank-net:
     name: corp-bank-net

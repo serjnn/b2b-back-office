@@ -1,0 +1,67 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: document-vault-service
+  servlet:
+    multipart:
+      max-file-size: 25MB
+      max-request-size: 30MB
+  data:
+    mongodb:
+      uri: ${MONGO_URI:mongodb://vault_admin:V%40ultM0ngo_2026%21@localhost:27017/document_vault?authSource=admin}
+      uuid-representation: standard
+      auto-index-creation: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: document-vault-service
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: com.corpbank.common.event
+        spring.json.use.type.headers: true
+    listener:
+      ack-mode: record
+
+corp:
+  dossier:
+    cryptopro-base-url: ${CRYPTOPRO_BASE_URL:http://localhost:8085}
+    minio-endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    minio-access-key: ${MINIO_ACCESS_KEY:minio_corp_admin}
+    minio-secret-key: ${MINIO_SECRET_KEY:M1nI0_S3cr3t2026!}
+    minio-bucket: ${MINIO_BUCKET:corp-dossiers}
+    checklists:
+      "[LEGAL_ENTITY:CREDIT_LINE]": ["CHARTER", "BALANCE_SHEET", "DIRECTOR_PASSPORT"]
+      "[LEGAL_ENTITY:OVERDRAFT]": ["CHARTER", "BALANCE_SHEET", "DIRECTOR_PASSPORT"]
+      "[LEGAL_ENTITY:BANK_GUARANTEE]": ["CHARTER", "BALANCE_SHEET", "CONTRACT_COPY"]
+      "[LEGAL_ENTITY:RKO]": ["CHARTER", "DIRECTOR_PASSPORT"]
+      "[IE:CREDIT_LINE]": ["IE_PASSPORT", "EGRIP_EXTRACT", "TAX_DECLARATION"]
+      "[IE:OVERDRAFT]": ["IE_PASSPORT", "EGRIP_EXTRACT", "TAX_DECLARATION"]
+      "[IE:BANK_GUARANTEE]": ["IE_PASSPORT", "EGRIP_EXTRACT", "CONTRACT_COPY"]
+      "[IE:RKO]": ["IE_PASSPORT", "EGRIP_EXTRACT"]
+
+spring.cloud.openfeign:
+  client:
+    config:
+      cryptopro-client:
+        connect-timeout: 2000
+        read-timeout: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always

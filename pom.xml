@@ -23,6 +23,7 @@
         <module>external-mocks-service</module>
         <module>client-profile-service</module>
         <module>deal-application-service</module>
+        <module>document-vault-service</module>
     </modules>
 
     <properties>
