@@ -34,6 +34,9 @@ spring:
       ack-mode: record
 
 corp:
+  security:
+    mock-headers-enabled: false
+    jwt-hmac-secret: ${JWT_HMAC_SECRET:}
   dossier:
     cryptopro-base-url: ${CRYPTOPRO_BASE_URL:http://localhost:8085}
     minio-endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
@@ -64,4 +67,6 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      probes:
+        enabled: true

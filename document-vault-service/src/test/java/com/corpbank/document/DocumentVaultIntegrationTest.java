@@ -1,7 +1,9 @@
 package com.corpbank.document;
 
+import com.corpbank.common.domain.DealStatus;
 import com.corpbank.common.domain.EntityType;
 import com.corpbank.common.domain.ProductType;
+import com.corpbank.common.event.DealClosedEvent;
 import com.corpbank.common.event.DealCreatedEvent;
 import com.corpbank.common.event.DossierInvalidatedEvent;
 import com.corpbank.common.event.DossierReadyEvent;
@@ -34,6 +36,7 @@ import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -75,6 +78,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "corp.dossier.minio-secret-key=M1nI0_S3cr3t2026!",
         "corp.dossier.minio-bucket=corp-dossiers-test"
 })
+@ActiveProfiles("local-mock-auth")
 @AutoConfigureMockMvc
 @AutoConfigureWireMock(port = 0)
 @Testcontainers
@@ -109,6 +113,7 @@ class DocumentVaultIntegrationTest {
             admin.createTopics(List.of(
                     new NewTopic(KafkaTopics.DEALS_EVENTS, 3, (short) 1),
                     new NewTopic(KafkaTopics.DEALS_EVENTS_DLT, 3, (short) 1),
+                    new NewTopic(KafkaTopics.DEALS_CLOSED, 3, (short) 1),
                     new NewTopic(KafkaTopics.DOCUMENTS_EVENTS, 3, (short) 1),
                     new NewTopic(KafkaTopics.DOCUMENTS_EVENTS_DLT, 3, (short) 1)
             )).all().get();
@@ -205,7 +210,8 @@ class DocumentVaultIntegrationTest {
                         .param("docType", "CHARTER")
                         .param("signatureBase64", "INVALID")
                         .param("signerInn", "7707083893")
-                        .header("X-User-Role", "ROLE_MANAGER"))
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.title").value("Bad Request"));
 
@@ -300,17 +306,191 @@ class DocumentVaultIntegrationTest {
         }
     }
 
+    @Test
+    void shouldEnforceIdorDocTypePdfMagicBytesRevokedDownloadTerminalLockAndToctouCycleBump() throws Exception {
+        UUID dealId = UUID.randomUUID();
+        UUID clientId = UUID.randomUUID();
+        String innHash = "hmac-sec-" + dealId;
+
+        DealCreatedEvent dealCreated = new DealCreatedEvent(
+                UUID.randomUUID(),
+                dealId,
+                clientId,
+                innHash,
+                EntityType.IE,
+                ProductType.RKO,
+                new BigDecimal("500000.00"),
+                "RUB",
+                6,
+                1,
+                "MGR_OWNER",
+                Instant.now()
+        );
+        kafkaTemplate.send(KafkaTopics.DEALS_EVENTS, innHash, dealCreated).get();
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(dossierRepository.findByDealId(dealId)).isPresent()
+        );
+
+        stubCryptoProMock();
+        byte[] passportV1 = "%PDF-1.4 IE passport v1".getBytes(StandardCharsets.UTF_8);
+        byte[] passportV2 = "%PDF-1.4 IE passport v2 TOCTOU swap".getBytes(StandardCharsets.UTF_8);
+        byte[] egripBytes = "%PDF-1.4 EGRIP extract".getBytes(StandardCharsets.UTF_8);
+
+        // Wrong manager and blank tab are blocked with 403 Forbidden (IDOR)
+        mockMvc.perform(get("/api/v1/dossiers/{dealId}", dealId)
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_INTRUDER"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(put("/api/v1/dossiers/{dealId}/questionnaire", dealId)
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_INTRUDER")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"questionnaire\":{\"tamper\":true}}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(multipart("/api/v1/dossiers/{dealId}/documents", dealId)
+                        .file(new MockMultipartFile("file", "passport.pdf", "application/pdf", passportV1))
+                        .param("docType", "IE_PASSPORT")
+                        .param("signatureBase64", "VALID_BASE64_SIG")
+                        .param("signerInn", "7707083893")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_INTRUDER"))
+                .andExpect(status().isForbidden());
+
+        // Unknown docType and non-PDF magic bytes rejected with 400 Bad Request
+        mockMvc.perform(multipart("/api/v1/dossiers/{dealId}/documents", dealId)
+                        .file(new MockMultipartFile("file", "passport.pdf", "application/pdf", passportV1))
+                        .param("docType", "HACKED_DOC_TYPE")
+                        .param("signatureBase64", "VALID_BASE64_SIG")
+                        .param("signerInn", "7707083893")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_OWNER"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(multipart("/api/v1/dossiers/{dealId}/documents", dealId)
+                        .file(new MockMultipartFile("file", "fake.pdf", "application/pdf", "MZ_EXECUTABLE_NOT_PDF".getBytes(StandardCharsets.UTF_8)))
+                        .param("docType", "IE_PASSPORT")
+                        .param("signatureBase64", "VALID_BASE64_SIG")
+                        .param("signerInn", "7707083893")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_OWNER"))
+                .andExpect(status().isBadRequest());
+
+        try (KafkaConsumer<String, Object> consumer = createDocumentEventsConsumer("doc-vault-sec-consumer-" + dealId)) {
+            consumer.subscribe(List.of(KafkaTopics.DOCUMENTS_EVENTS));
+
+            uploadValidDoc(dealId, "IE_PASSPORT", "passport_v1.pdf", passportV1, "MGR_OWNER")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.dossierStatus").value("INCOMPLETE"));
+
+            uploadValidDoc(dealId, "EGRIP_EXTRACT", "egrip.pdf", egripBytes, "MGR_OWNER")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.dossierStatus").value("READY"))
+                    .andExpect(jsonPath("$.verificationCycleId").value(1));
+
+            // TOCTOU swap: replacing required doc while READY bumps cycleId=2 and emits BOTH Invalidated + Ready events
+            uploadValidDoc(dealId, "IE_PASSPORT", "passport_v2.pdf", passportV2, "MGR_OWNER")
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.dossierStatus").value("READY"))
+                    .andExpect(jsonPath("$.verificationCycleId").value(2));
+
+            List<Object> collected = collectEventsForDeal(consumer, dealId, 3);
+            assertThat(collected).anySatisfy(e -> {
+                assertThat(e).isInstanceOf(DossierInvalidatedEvent.class);
+                assertThat(((DossierInvalidatedEvent) e).newVerificationCycleId()).isEqualTo(2);
+            });
+            assertThat(collected).anySatisfy(e -> {
+                assertThat(e).isInstanceOf(DossierReadyEvent.class);
+                assertThat(((DossierReadyEvent) e).verificationCycleId()).isEqualTo(2);
+            });
+        }
+
+        // Manager cannot request explicit ?version=1 (403); analyst CAN view historical v1
+        mockMvc.perform(get("/api/v1/dossiers/{dealId}/documents/IE_PASSPORT", dealId)
+                        .param("version", "1")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_OWNER"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/dossiers/{dealId}/documents/IE_PASSPORT", dealId)
+                        .param("version", "1")
+                        .header("X-User-Role", "ROLE_ANALYST")
+                        .header("X-User-Tab", "ANL001"))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(passportV1));
+
+        // Manager cannot DELETE/revoke a document (403 @PreAuthorize)
+        mockMvc.perform(delete("/api/v1/dossiers/{dealId}/documents/EGRIP_EXTRACT", dealId)
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_OWNER"))
+                .andExpect(status().isForbidden());
+
+        // Analyst revokes EGRIP_EXTRACT -> default download without ?version must now fail with 409 Conflict
+        mockMvc.perform(delete("/api/v1/dossiers/{dealId}/documents/EGRIP_EXTRACT", dealId)
+                        .param("reason", "Stale extract")
+                        .header("X-User-Role", "ROLE_ANALYST")
+                        .header("X-User-Tab", "ANL001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.verificationCycleId").value(3));
+
+        mockMvc.perform(get("/api/v1/dossiers/{dealId}/documents/EGRIP_EXTRACT", dealId)
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR_OWNER"))
+                .andExpect(status().isConflict());
+
+        // DealClosedEvent locks dossier mutations with 409 Conflict
+        kafkaTemplate.send(KafkaTopics.DEALS_CLOSED, innHash, new DealClosedEvent(
+                UUID.randomUUID(),
+                dealId,
+                clientId,
+                innHash,
+                ProductType.RKO,
+                new BigDecimal("500000.00"),
+                "RUB",
+                6,
+                "MGR_OWNER",
+                "ANL001",
+                Instant.now()
+        )).get();
+
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                assertThat(dossierRepository.findByDealId(dealId))
+                        .isPresent()
+                        .get()
+                        .extracting(com.corpbank.document.domain.Dossier::getDealStatus)
+                        .isEqualTo(DealStatus.CLOSED_WON)
+        );
+
+        mockMvc.perform(put("/api/v1/dossiers/{dealId}/questionnaire", dealId)
+                        .header("X-User-Role", "ROLE_ANALYST")
+                        .header("X-User-Tab", "ANL001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"questionnaire\":{\"postClose\":true}}"))
+                .andExpect(status().isConflict());
+    }
+
     private org.springframework.test.web.servlet.ResultActions uploadValidDoc(
             UUID dealId,
             String docType,
             String filename,
             byte[] content) throws Exception {
+        return uploadValidDoc(dealId, docType, filename, content, "MGR001");
+    }
+
+    private org.springframework.test.web.servlet.ResultActions uploadValidDoc(
+            UUID dealId,
+            String docType,
+            String filename,
+            byte[] content,
+            String tabNumber) throws Exception {
         return mockMvc.perform(multipart("/api/v1/dossiers/{dealId}/documents", dealId)
                         .file(new MockMultipartFile("file", filename, "application/pdf", content))
                         .param("docType", docType)
                         .param("signatureBase64", "VALID_BASE64_SIG")
                         .param("signerInn", "7707083893")
-                        .header("X-User-Role", "ROLE_MANAGER"));
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", tabNumber));
     }
 
     private void stubCryptoProMock() {
@@ -373,5 +553,22 @@ class DocumentVaultIntegrationTest {
             assertThat(matches).isNotEmpty();
         });
         return matches.get(matches.size() - 1);
+    }
+
+    private List<Object> collectEventsForDeal(KafkaConsumer<String, Object> consumer, UUID dealId, int minCount) {
+        List<Object> collected = new ArrayList<>();
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            ConsumerRecords<String, Object> records = consumer.poll(Duration.ofMillis(300));
+            for (ConsumerRecord<String, Object> record : records) {
+                Object value = record.value();
+                if (value instanceof DossierReadyEvent ready && ready.dealId().equals(dealId)) {
+                    collected.add(ready);
+                } else if (value instanceof DossierInvalidatedEvent inv && inv.dealId().equals(dealId)) {
+                    collected.add(inv);
+                }
+            }
+            assertThat(collected).hasSizeGreaterThanOrEqualTo(minCount);
+        });
+        return collected;
     }
 }

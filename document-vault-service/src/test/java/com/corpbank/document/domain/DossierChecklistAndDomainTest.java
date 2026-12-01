@@ -1,5 +1,6 @@
 package com.corpbank.document.domain;
 
+import com.corpbank.common.domain.DealStatus;
 import com.corpbank.common.domain.EntityType;
 import com.corpbank.common.domain.ProductType;
 import com.corpbank.document.config.DossierProperties;
@@ -90,6 +91,19 @@ class DossierChecklistAndDomainTest {
         assertThat(dossier.getDocuments().get(0).versions()).hasSize(2);
         assertThat(dossier.getDocuments().get(0).versions().get(0).status()).isEqualTo(DocumentVersionStatus.REVOKED);
         assertThat(dossier.getDocuments().get(0).versions().get(1).status()).isEqualTo(DocumentVersionStatus.VALIDATED);
+
+        // Replacing a required doc while ALREADY READY bumps cycleId and flags replacedWhileReady
+        Dossier.DocumentRecordOutcome swapOutcome = dossier.recordValidatedDocumentWithOutcome("IE_PASSPORT",
+                version(3, "2026/12/" + dealId + "/IE_PASSPORT_v3.pdf", "sha5"));
+        assertThat(swapOutcome.becameReady()).isFalse();
+        assertThat(swapOutcome.replacedWhileReady()).isTrue();
+        assertThat(swapOutcome.effectiveCycleId()).isEqualTo(3);
+        assertThat(dossier.getVerificationCycleId()).isEqualTo(3);
+        assertThat(dossier.getDocuments().get(0).versions().get(1).status()).isEqualTo(DocumentVersionStatus.SUPERSEDED);
+        assertThat(dossier.getDocuments().get(0).versions().get(2).status()).isEqualTo(DocumentVersionStatus.VALIDATED);
+
+        dossier.updateDealStatus(DealStatus.CLOSED_WON);
+        assertThat(dossier.getDealStatus()).isEqualTo(DealStatus.CLOSED_WON);
     }
 
     private DocumentVersion version(int v, String key, String sha) {

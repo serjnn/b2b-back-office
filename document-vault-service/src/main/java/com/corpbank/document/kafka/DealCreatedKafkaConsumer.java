@@ -1,6 +1,7 @@
 package com.corpbank.document.kafka;
 
 import com.corpbank.common.event.DealCreatedEvent;
+import com.corpbank.common.event.DealStatusChangedEvent;
 import com.corpbank.common.event.KafkaTopics;
 import com.corpbank.document.service.DocumentVaultService;
 import org.slf4j.Logger;
@@ -26,6 +27,12 @@ public class DealCreatedKafkaConsumer {
         log.info("Initializing dossier for DealCreatedEvent dealId={}, entityType={}, productType={}",
                 event.dealId(), event.entityType(), event.productType());
         vaultService.initializeDossierIdempotently(event);
+    }
+
+    @KafkaHandler
+    public void onDealStatusChanged(DealStatusChangedEvent event) {
+        log.info("Syncing dossier dealStatus for dealId={}, toStatus={}", event.dealId(), event.toStatus());
+        vaultService.syncDealStatus(event.dealId(), event.toStatus());
     }
 
     @KafkaHandler(isDefault = true)

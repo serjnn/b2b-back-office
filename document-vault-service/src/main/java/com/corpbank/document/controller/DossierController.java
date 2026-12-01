@@ -1,5 +1,7 @@
 package com.corpbank.document.controller;
 
+import com.corpbank.common.security.CorpBankPrincipal;
+import com.corpbank.common.validation.ValidInn;
 import com.corpbank.document.dto.DossierResponse;
 import com.corpbank.document.dto.QuestionnaireUpdateRequest;
 import com.corpbank.document.service.DocumentVaultService;
@@ -11,6 +13,8 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,48 +42,66 @@ public class DossierController {
     }
 
     @GetMapping("/{dealId}")
-    public DossierResponse getDossier(@PathVariable UUID dealId) {
-        return vaultService.getDossier(dealId);
+    public DossierResponse getDossier(
+            @PathVariable UUID dealId,
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
+        return vaultService.getDossier(dealId, principal);
     }
 
     @PutMapping("/{dealId}/questionnaire")
     public DossierResponse updateQuestionnaire(
             @PathVariable UUID dealId,
-            @Valid @RequestBody QuestionnaireUpdateRequest request) {
-        return vaultService.updateQuestionnaire(dealId, request.questionnaire());
+            @Valid @RequestBody QuestionnaireUpdateRequest request,
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
+        return vaultService.updateQuestionnaire(dealId, request.questionnaire(), principal);
     }
 
     @PostMapping(path = "/{dealId}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
     public DossierResponse uploadDocument(
             @PathVariable UUID dealId,
-            @RequestParam("docType") @NotBlank String docType,
+            @RequestParam("docType")
+            @NotBlank
+            @Pattern(regexp = "^[A-Za-z0-9_]{2,64}$", message = "docType must be 2..64 alphanumeric/underscore characters")
+            String docType,
             @RequestParam("file") MultipartFile file,
             @RequestParam("signatureBase64") @NotBlank String signatureBase64,
             @RequestParam("signerInn")
             @NotBlank
-            @Pattern(regexp = "^(\\d{10}|\\d{12})$", message = "signerInn must be 10 or 12 digits")
-            String signerInn) {
-        return vaultService.uploadDocument(dealId, docType, file, signatureBase64, signerInn);
+            @ValidInn
+            String signerInn,
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
+        return vaultService.uploadDocument(dealId, docType, file, signatureBase64, signerInn, principal);
     }
 
     @DeleteMapping("/{dealId}/documents/{docType}")
+    @PreAuthorize("hasAnyRole('ANALYST', 'UNDERWRITER', 'ADMIN')")
     public DossierResponse revokeDocument(
             @PathVariable UUID dealId,
-            @PathVariable @NotBlank String docType,
-            @RequestParam(value = "reason", required = false) String reason) {
-        return vaultService.revokeDocument(dealId, docType, reason);
+            @PathVariable
+            @NotBlank
+            @Pattern(regexp = "^[A-Za-z0-9_]{2,64}$", message = "docType must be 2..64 alphanumeric/underscore characters")
+            String docType,
+            @RequestParam(value = "reason", required = false) String reason,
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
+        return vaultService.revokeDocument(dealId, docType, reason, principal);
     }
 
     @GetMapping("/{dealId}/documents/{docType}")
     public ResponseEntity<byte[]> downloadLatestDocument(
             @PathVariable UUID dealId,
-            @PathVariable @NotBlank String docType) {
-        byte[] bytes = vaultService.downloadLatestDocument(dealId, docType);
+            @PathVariable
+            @NotBlank
+            @Pattern(regexp = "^[A-Za-z0-9_]{2,64}$", message = "docType must be 2..64 alphanumeric/underscore characters")
+            String docType,
+            @RequestParam(value = "version", required = false) Integer version,
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
+        byte[] bytes = vaultService.downloadDocument(dealId, docType, version, principal);
+        String safeDocType = docType.trim().toUpperCase().replaceAll("[^A-Z0-9_]", "");
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_PDF);
         headers.setContentDisposition(ContentDisposition.attachment()
-                .filename(docType.trim().toUpperCase() + ".pdf")
+                .filename(safeDocType + ".pdf")
                 .build());
         return new ResponseEntity<>(bytes, headers, HttpStatus.OK);
     }

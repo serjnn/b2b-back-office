@@ -1,5 +1,6 @@
 package com.corpbank.document.domain;
 
+import com.corpbank.common.domain.DealStatus;
 import com.corpbank.common.domain.EntityType;
 import com.corpbank.common.domain.ProductType;
 import org.springframework.data.annotation.Id;
@@ -30,6 +31,8 @@ public class Dossier {
     private ProductType productType;
     private int verificationCycleId;
     private DossierStatus dossierStatus;
+    private String managerTabNumber;
+    private DealStatus dealStatus;
     private Map<String, Object> questionnaire = new LinkedHashMap<>();
     private List<DocumentSlot> documents = new ArrayList<>();
     private Instant createdAt;
@@ -49,6 +52,19 @@ public class Dossier {
             ProductType productType,
             int verificationCycleId,
             List<String> requiredDocTypes) {
+        this(dealId, clientId, innHash, entityType, productType, verificationCycleId, null, DealStatus.DOCS_PENDING, requiredDocTypes);
+    }
+
+    public Dossier(
+            UUID dealId,
+            UUID clientId,
+            String innHash,
+            EntityType entityType,
+            ProductType productType,
+            int verificationCycleId,
+            String managerTabNumber,
+            DealStatus dealStatus,
+            List<String> requiredDocTypes) {
         Instant now = Instant.now();
         this.dossierId = UUID.randomUUID();
         this.dealId = dealId;
@@ -58,6 +74,8 @@ public class Dossier {
         this.productType = productType;
         this.verificationCycleId = verificationCycleId;
         this.dossierStatus = DossierStatus.INCOMPLETE;
+        this.managerTabNumber = managerTabNumber;
+        this.dealStatus = dealStatus != null ? dealStatus : DealStatus.DOCS_PENDING;
         this.createdAt = now;
         this.updatedAt = now;
         this.documents = new ArrayList<>();
@@ -75,10 +93,23 @@ public class Dossier {
     }
 
     public boolean recordValidatedDocument(String docType, DocumentVersion newVersion) {
+        return recordValidatedDocumentWithOutcome(docType, newVersion).becameReady();
+    }
+
+    /**
+     * Records a cryptographically validated document version.
+     *
+     * <p>TOCTOU Swap Guard: replacing a required document while the dossier is already {@code READY}
+     * bumps {@code verificationCycleId} and flags {@code replacedWhileReady=true} so downstream
+     * verification and deal state machines re-run checks against the updated document version.
+     */
+    public DocumentRecordOutcome recordValidatedDocumentWithOutcome(String docType, DocumentVersion newVersion) {
         List<DocumentSlot> updatedSlots = new ArrayList<>();
         boolean found = false;
+        boolean targetSlotRequired = false;
         for (DocumentSlot slot : documents) {
             if (slot.docType().equals(docType)) {
+                targetSlotRequired = slot.required();
                 List<DocumentVersion> nextVersions = new ArrayList<>();
                 for (DocumentVersion existing : slot.versions()) {
                     if (existing.status() == DocumentVersionStatus.VALIDATED) {
@@ -105,7 +136,13 @@ public class Dossier {
                 .filter(DocumentSlot::required)
                 .allMatch(slot -> slot.currentStatus() == DocumentSlotStatus.VALIDATED);
         this.dossierStatus = allRequiredValidated ? DossierStatus.READY : DossierStatus.INCOMPLETE;
-        return previousStatus != DossierStatus.READY && allRequiredValidated;
+
+        boolean replacedWhileReady = previousStatus == DossierStatus.READY && targetSlotRequired && allRequiredValidated;
+        if (replacedWhileReady) {
+            this.verificationCycleId = this.verificationCycleId + 1;
+        }
+        boolean becameReady = previousStatus != DossierStatus.READY && allRequiredValidated;
+        return new DocumentRecordOutcome(becameReady, replacedWhileReady, this.verificationCycleId);
     }
 
     public int revokeDocument(String docType) {
@@ -146,6 +183,13 @@ public class Dossier {
         return this.verificationCycleId;
     }
 
+    public void updateDealStatus(DealStatus nextStatus) {
+        if (nextStatus != null) {
+            this.dealStatus = nextStatus;
+            this.updatedAt = Instant.now();
+        }
+    }
+
     public UUID getDossierId() {
         return dossierId;
     }
@@ -176,6 +220,14 @@ public class Dossier {
 
     public DossierStatus getDossierStatus() {
         return dossierStatus;
+    }
+
+    public String getManagerTabNumber() {
+        return managerTabNumber;
+    }
+
+    public DealStatus getDealStatus() {
+        return dealStatus;
     }
 
     public Map<String, Object> getQuestionnaire() {
@@ -217,5 +269,12 @@ public class Dossier {
     @Override
     public int hashCode() {
         return Dossier.class.hashCode();
+    }
+
+    public record DocumentRecordOutcome(
+            boolean becameReady,
+            boolean replacedWhileReady,
+            int effectiveCycleId
+    ) {
     }
 }

@@ -1,9 +1,11 @@
 package com.corpbank.document.service;
 
+import com.corpbank.common.domain.DealStatus;
 import com.corpbank.common.event.DealCreatedEvent;
 import com.corpbank.common.event.DossierInvalidatedEvent;
 import com.corpbank.common.event.DossierReadyEvent;
 import com.corpbank.common.event.KafkaTopics;
+import com.corpbank.common.security.CorpBankPrincipal;
 import com.corpbank.document.config.DossierProperties;
 import com.corpbank.document.domain.DocumentSlot;
 import com.corpbank.document.domain.DocumentVersion;
@@ -20,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -63,15 +66,21 @@ public class DocumentVaultService {
                 .orElseGet(() -> createDossierSafe(event));
     }
 
-    public DossierResponse getDossier(UUID dealId) {
+    public DossierResponse getDossier(UUID dealId, CorpBankPrincipal principal) {
         Dossier dossier = dossierRepository.findByDealId(dealId)
                 .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+        enforceAccess(dossier, principal);
         return toResponse(dossier);
     }
 
-    public DossierResponse updateQuestionnaire(UUID dealId, Map<String, Object> questionnaire) {
+    public DossierResponse updateQuestionnaire(
+            UUID dealId,
+            Map<String, Object> questionnaire,
+            CorpBankPrincipal principal) {
         Dossier dossier = dossierRepository.findByDealId(dealId)
                 .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+        enforceAccess(dossier, principal);
+        enforceMutableDeal(dossier);
         dossier.setQuestionnaire(questionnaire);
         return toResponse(dossierRepository.save(dossier));
     }
@@ -81,19 +90,21 @@ public class DocumentVaultService {
             String docType,
             MultipartFile file,
             String signatureBase64,
-            String signerInn) {
+            String signerInn,
+            CorpBankPrincipal principal) {
 
-        if (docType == null || docType.isBlank()) {
-            throw new IllegalArgumentException("Document type must not be blank");
-        }
+        String normalizedDocType = normalizeAndValidateDocType(docType);
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Uploaded document file must not be empty");
         }
-        String normalizedDocType = docType.trim().toUpperCase();
+        byte[] content = readBytes(file);
+        validatePdfMagicBytes(content);
+
         Dossier current = dossierRepository.findByDealId(dealId)
                 .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+        enforceAccess(current, principal);
+        enforceMutableDeal(current);
 
-        byte[] content = readBytes(file);
         String sha256 = computeSha256(content);
 
         // External CryptoPro EDS check and MinIO S3 upload run outside any DB transaction.
@@ -119,30 +130,42 @@ public class DocumentVaultService {
                 null
         );
 
-        DossierSavedOutcome outcome = saveUploadWithRetry(dealId, normalizedDocType, version);
-        if (outcome.becameReady()) {
-            Dossier saved = outcome.dossier();
-            DossierReadyEvent readyEvent = new DossierReadyEvent(
+        DossierSavedOutcome outcome = saveUploadWithRetry(dealId, normalizedDocType, version, principal);
+        Dossier saved = outcome.dossier();
+        if (outcome.replacedWhileReady()) {
+            // Re-issue invalidation + readiness at the bumped verificationCycleId so TOCTOU document
+            // swaps cannot reuse a prior verification cycle's READY signal.
+            DossierInvalidatedEvent invalidatedEvent = new DossierInvalidatedEvent(
                     UUID.randomUUID(),
                     saved.getDealId(),
-                    saved.getClientId(),
                     saved.getInnHash(),
-                    saved.getEntityType(),
-                    saved.getProductType(),
-                    saved.getVerificationCycleId(),
+                    normalizedDocType,
+                    outcome.effectiveCycleId(),
+                    "Required document replaced while dossier READY",
                     Instant.now()
             );
-            publishEvent(KafkaTopics.DOCUMENTS_EVENTS, saved.getInnHash(), readyEvent);
+            publishEvent(KafkaTopics.DOCUMENTS_EVENTS, saved.getInnHash(), invalidatedEvent);
+            publishEvent(KafkaTopics.DOCUMENTS_EVENTS, saved.getInnHash(),
+                    buildDossierReadyEvent(saved, outcome.effectiveCycleId()));
+        } else if (outcome.becameReady()) {
+            publishEvent(KafkaTopics.DOCUMENTS_EVENTS, saved.getInnHash(),
+                    buildDossierReadyEvent(saved, saved.getVerificationCycleId()));
         }
-        return toResponse(outcome.dossier());
+        return toResponse(saved);
     }
 
-    public DossierResponse revokeDocument(UUID dealId, String docType, String reason) {
-        String normalizedDocType = docType.trim().toUpperCase();
+    public DossierResponse revokeDocument(
+            UUID dealId,
+            String docType,
+            String reason,
+            CorpBankPrincipal principal) {
+        String normalizedDocType = normalizeAndValidateDocType(docType);
         String effectiveReason = (reason != null && !reason.isBlank()) ? reason.trim() : "Document revoked by operator";
 
         Dossier dossier = dossierRepository.findByDealId(dealId)
                 .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+        enforceAccess(dossier, principal);
+        enforceMutableDeal(dossier);
 
         // Audit rule: never delete binary objects from MinIO; mark version REVOKED in MongoDB only.
         int newCycleId = dossier.revokeDocument(normalizedDocType);
@@ -161,10 +184,16 @@ public class DocumentVaultService {
         return toResponse(saved);
     }
 
-    public byte[] downloadLatestDocument(UUID dealId, String docType) {
-        String normalizedDocType = docType.trim().toUpperCase();
+    public byte[] downloadDocument(
+            UUID dealId,
+            String docType,
+            Integer version,
+            CorpBankPrincipal principal) {
+        String normalizedDocType = normalizeAndValidateDocType(docType);
         Dossier dossier = dossierRepository.findByDealId(dealId)
                 .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+        enforceAccess(dossier, principal);
+
         DocumentSlot slot = dossier.getDocuments().stream()
                 .filter(s -> s.docType().equals(normalizedDocType))
                 .findFirst()
@@ -172,14 +201,61 @@ public class DocumentVaultService {
         if (slot.versions().isEmpty()) {
             throw new DossierNotFoundException("No versions uploaded for docType=" + normalizedDocType);
         }
-        DocumentVersion latest = slot.versions().get(slot.versions().size() - 1);
-        return minioStorageService.download(latest.objectKey());
+
+        DocumentVersion target;
+        if (version != null) {
+            if (principal.isManager()) {
+                throw new AccessDeniedException("Managers cannot download historical or revoked document versions");
+            }
+            target = slot.versions().stream()
+                    .filter(v -> v.version() == version)
+                    .findFirst()
+                    .orElseThrow(() -> new DossierNotFoundException(
+                            "Document version " + version + " not found for docType=" + normalizedDocType));
+        } else {
+            target = slot.versions().stream()
+                    .filter(v -> v.status() == DocumentVersionStatus.VALIDATED)
+                    .reduce((first, second) -> second)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "No active validated document version available for download for docType=" + normalizedDocType));
+        }
+        return minioStorageService.download(target.objectKey());
     }
 
-    private DossierSavedOutcome saveUploadWithRetry(UUID dealId, String docType, DocumentVersion baseVersion) {
+    public void syncDealStatus(UUID dealId, DealStatus nextStatus) {
+        if (dealId == null || nextStatus == null) {
+            return;
+        }
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Dossier dossier = dossierRepository.findByDealId(dealId).orElse(null);
+            if (dossier == null) {
+                log.debug("Ignoring dealStatus sync because dossier does not exist yet for dealId={}", dealId);
+                return;
+            }
+            if (nextStatus.equals(dossier.getDealStatus())) {
+                return;
+            }
+            dossier.updateDealStatus(nextStatus);
+            try {
+                dossierRepository.save(dossier);
+                return;
+            } catch (OptimisticLockingFailureException ex) {
+                log.debug("Retrying dealStatus sync after optimistic lock conflict attempt={}", attempt + 1);
+            }
+        }
+        throw new OptimisticLockingFailureException("Concurrent dossier status sync conflict for dealId=" + dealId);
+    }
+
+    private DossierSavedOutcome saveUploadWithRetry(
+            UUID dealId,
+            String docType,
+            DocumentVersion baseVersion,
+            CorpBankPrincipal principal) {
         for (int attempt = 0; attempt < 3; attempt++) {
             Dossier dossier = dossierRepository.findByDealId(dealId)
                     .orElseThrow(() -> new DossierNotFoundException("Dossier not found for dealId=" + dealId));
+            enforceAccess(dossier, principal);
+            enforceMutableDeal(dossier);
             int adjustedVersionNumber = dossier.nextVersionNumber(docType);
             DocumentVersion versionToSave = adjustedVersionNumber == baseVersion.version()
                     ? baseVersion
@@ -194,10 +270,10 @@ public class DocumentVaultService {
                             baseVersion.uploadedAt(),
                             baseVersion.revokedAt()
                     );
-            boolean ready = dossier.recordValidatedDocument(docType, versionToSave);
+            Dossier.DocumentRecordOutcome outcome = dossier.recordValidatedDocumentWithOutcome(docType, versionToSave);
             try {
                 Dossier saved = dossierRepository.save(dossier);
-                return new DossierSavedOutcome(saved, ready);
+                return new DossierSavedOutcome(saved, outcome.becameReady(), outcome.replacedWhileReady(), outcome.effectiveCycleId());
             } catch (OptimisticLockingFailureException ex) {
                 log.debug("Retrying MongoDB dossier save after optimistic lock conflict attempt={}", attempt + 1);
             }
@@ -214,6 +290,8 @@ public class DocumentVaultService {
                 event.entityType(),
                 event.productType(),
                 event.verificationCycleId(),
+                event.managerTabNumber(),
+                DealStatus.DOCS_PENDING,
                 required
         );
         try {
@@ -223,6 +301,59 @@ public class DocumentVaultService {
                     .map(this::toResponse)
                     .orElseThrow(() -> ex);
         }
+    }
+
+    private void enforceAccess(Dossier dossier, CorpBankPrincipal principal) {
+        if (principal == null) {
+            throw new AccessDeniedException("Authentication principal is required");
+        }
+        if (principal.isManager()) {
+            if (principal.tabNumber() == null
+                    || principal.tabNumber().isBlank()
+                    || dossier.getManagerTabNumber() == null
+                    || !principal.tabNumber().equals(dossier.getManagerTabNumber())) {
+                throw new AccessDeniedException("Manager cannot access dossier owned by another manager");
+            }
+        }
+    }
+
+    private void enforceMutableDeal(Dossier dossier) {
+        if (dossier.getDealStatus() != null && dossier.getDealStatus().isTerminal()) {
+            throw new IllegalStateException(
+                    "Dossier modifications are locked because deal is in terminal status " + dossier.getDealStatus());
+        }
+    }
+
+    private String normalizeAndValidateDocType(String docType) {
+        if (docType == null || docType.isBlank()) {
+            throw new IllegalArgumentException("Document type must not be blank");
+        }
+        String normalized = docType.trim().toUpperCase();
+        if (!dossierProperties.isAllowedDocType(normalized)) {
+            throw new IllegalArgumentException("Unsupported document type: " + normalized);
+        }
+        return normalized;
+    }
+
+    private void validatePdfMagicBytes(byte[] content) {
+        if (content == null || content.length < 5
+                || content[0] != '%' || content[1] != 'P' || content[2] != 'D'
+                || content[3] != 'F' || content[4] != '-') {
+            throw new IllegalArgumentException("Uploaded file must be a valid PDF document (%PDF- header required)");
+        }
+    }
+
+    private DossierReadyEvent buildDossierReadyEvent(Dossier saved, int verificationCycleId) {
+        return new DossierReadyEvent(
+                UUID.randomUUID(),
+                saved.getDealId(),
+                saved.getClientId(),
+                saved.getInnHash(),
+                saved.getEntityType(),
+                saved.getProductType(),
+                verificationCycleId,
+                Instant.now()
+        );
     }
 
     private CryptoProVerifyResponse verifySignature(String sha256, String signatureBase64, String signerInn) {
@@ -268,6 +399,8 @@ public class DocumentVaultService {
                 d.getProductType(),
                 d.getVerificationCycleId(),
                 d.getDossierStatus(),
+                d.getManagerTabNumber(),
+                d.getDealStatus(),
                 d.getQuestionnaire(),
                 d.getDocuments(),
                 d.getCreatedAt(),
@@ -276,7 +409,12 @@ public class DocumentVaultService {
         );
     }
 
-    private record DossierSavedOutcome(Dossier dossier, boolean becameReady) {
+    private record DossierSavedOutcome(
+            Dossier dossier,
+            boolean becameReady,
+            boolean replacedWhileReady,
+            int effectiveCycleId
+    ) {
     }
 
     public static class DossierNotFoundException extends RuntimeException {

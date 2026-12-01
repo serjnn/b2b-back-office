@@ -1,5 +1,6 @@
 package com.corpbank.document.dto;
 
+import com.corpbank.common.domain.DealStatus;
 import com.corpbank.common.domain.EntityType;
 import com.corpbank.common.domain.ProductType;
 import com.corpbank.document.domain.DocumentSlot;
@@ -19,6 +20,8 @@ public record DossierResponse(
         ProductType productType,
         int verificationCycleId,
         DossierStatus dossierStatus,
+        String managerTabNumber,
+        DealStatus dealStatus,
         Map<String, Object> questionnaire,
         List<DocumentSlot> documents,
         Instant createdAt,
