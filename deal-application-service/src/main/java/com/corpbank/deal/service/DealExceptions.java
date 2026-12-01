@@ -17,6 +17,18 @@ public final class DealExceptions {
         }
     }
 
+    public static class ClientNotFoundForDealException extends RuntimeException {
+        public ClientNotFoundForDealException(String message) {
+            super(message);
+        }
+    }
+
+    public static class IdempotencyConflictException extends RuntimeException {
+        public IdempotencyConflictException(String message) {
+            super(message);
+        }
+    }
+
     public static class ClientLookupException extends RuntimeException {
         public ClientLookupException(String message, Throwable cause) {
             super(message, cause);

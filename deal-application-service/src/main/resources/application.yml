@@ -51,6 +51,9 @@ corp:
     outbox-batch-size: 50
     outbox-send-timeout-ms: 3000
     outbox-max-consecutive-failures: 5
+  security:
+    mock-headers-enabled: false
+    jwt-hmac-secret: ${JWT_HMAC_SECRET:}
 
 spring.cloud.openfeign:
   client:
@@ -66,4 +69,6 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      probes:
+        enabled: true

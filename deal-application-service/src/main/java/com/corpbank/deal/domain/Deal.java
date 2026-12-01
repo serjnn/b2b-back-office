@@ -16,6 +16,7 @@ import jakarta.persistence.Version;
 import org.hibernate.proxy.HibernateProxy;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -98,7 +99,7 @@ public class Deal {
         this.clientId = clientId;
         this.innHash = innHash;
         this.productType = productType;
-        this.requestedAmount = requestedAmount;
+        this.requestedAmount = requestedAmount.setScale(2, RoundingMode.HALF_UP);
         this.currency = currency;
         this.termMonths = termMonths;
         this.status = DealStatus.DOCS_PENDING;
@@ -117,10 +118,11 @@ public class Deal {
             BigDecimal approvedAmount,
             String rejectionReason,
             String analystTabNumber) {
+        DealStatus previous = this.status;
         this.status = targetStatus;
         this.updatedAt = Instant.now();
         if (approvedAmount != null) {
-            this.approvedAmount = approvedAmount;
+            this.approvedAmount = approvedAmount.setScale(2, RoundingMode.HALF_UP);
         }
         if (rejectionReason != null) {
             this.rejectionReason = rejectionReason;
@@ -128,9 +130,6 @@ public class Deal {
         if (analystTabNumber != null && !analystTabNumber.isBlank()) {
             this.analystTabNumber = analystTabNumber;
         }
-        DealStatus previous = this.statusHistory.isEmpty()
-                ? null
-                : this.statusHistory.get(this.statusHistory.size() - 1).getToStatus();
         this.statusHistory.add(new DealStatusHistory(this, previous, targetStatus, changedBy, comment));
     }
 

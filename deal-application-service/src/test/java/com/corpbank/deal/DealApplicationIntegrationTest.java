@@ -13,6 +13,7 @@ import com.corpbank.common.event.VerificationCompletedEvent;
 import com.corpbank.common.pagination.CursorPageResponse;
 import com.corpbank.deal.domain.OutboxStatus;
 import com.corpbank.deal.dto.DealResponse;
+import com.corpbank.deal.repository.DealRepository;
 import com.corpbank.deal.repository.OutboxEventRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,6 +33,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cloud.contract.wiremock.AutoConfigureWireMock;
 import org.springframework.http.MediaType;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -62,6 +64,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "corp.deals.client-profile-base-url=http://localhost:${wiremock.server.port}",
         "corp.deals.hmac-pepper=test-pepper-2026"
 })
+@ActiveProfiles("local-mock-auth")
 @AutoConfigureMockMvc
 @AutoConfigureWireMock(port = 0)
 @Testcontainers
@@ -110,8 +113,11 @@ class DealApplicationIntegrationTest {
     @Autowired
     private OutboxEventRepository outboxEventRepository;
 
+    @Autowired
+    private DealRepository dealRepository;
+
     @Test
-    void shouldDeliverOutboxDetectOptimisticLockAndRejectStaleVerificationCycle() throws Exception {
+    void shouldDeliverOutboxEnforceFsmRolesFourEyesOptimisticLockAndRejectStaleCycle() throws Exception {
         UUID clientId = UUID.randomUUID();
         stubClientLookup(clientId, "7707083893", "MGR001");
 
@@ -125,9 +131,11 @@ class DealApplicationIntegrationTest {
                 }
                 """.formatted(clientId);
 
+        String idempotencyKey = "idem-" + UUID.randomUUID();
         MvcResult createResult = mockMvc.perform(post("/api/v1/deals")
                         .header("X-User-Role", "ROLE_MANAGER")
                         .header("X-User-Tab", "MGR001")
+                        .header("Idempotency-Key", idempotencyKey)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(createDealJson))
                 .andExpect(status().isCreated())
@@ -137,6 +145,49 @@ class DealApplicationIntegrationTest {
 
         DealResponse created = objectMapper.readValue(createResult.getResponse().getContentAsString(), DealResponse.class);
         assertThat(created.innHash()).hasSize(64).doesNotContain("7707083893");
+
+        // Idempotent replay with same key & payload returns 200 OK with the exact same dealId.
+        mockMvc.perform(post("/api/v1/deals")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createDealJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dealId").value(created.dealId().toString()));
+
+        // Reusing same Idempotency-Key with different payload returns 409 Conflict.
+        mockMvc.perform(post("/api/v1/deals")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createDealJson.replace("10000000.00", "20000000.00")))
+                .andExpect(status().isConflict());
+
+        // Missing Idempotency-Key returns 400 Bad Request.
+        mockMvc.perform(post("/api/v1/deals")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(createDealJson))
+                .andExpect(status().isBadRequest());
+
+        // Gate 1: Manager CANNOT bypass verification via REST API (DOCS_PENDING -> VERIFICATION).
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStatus\":\"VERIFICATION\",\"expectedVersion\":" + created.version() + "}"))
+                .andExpect(status().isForbidden());
+
+        // Missing expectedVersion must return 400 Bad Request.
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStatus\":\"REJECTED\",\"rejectionReason\":\"Withdrawn\"}"))
+                .andExpect(status().isBadRequest());
 
         // Verify Transactional Outbox relays DealCreatedEvent with HMAC partition key (never raw INN).
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
@@ -182,13 +233,30 @@ class DealApplicationIntegrationTest {
                         Map.of(CheckSource.FNS, CheckStatus.OK, CheckSource.SPARK, CheckStatus.WARNING),
                         "SPARK warning", Instant.now())).get();
 
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                mockMvc.perform(get("/api/v1/deals/" + created.dealId())
-                                .header("X-User-Role", "ROLE_ANALYST")
-                                .header("X-User-Tab", "ANL001"))
-                        .andExpect(status().isOk())
-                        .andExpect(jsonPath("$.status").value("UNDERWRITING"))
-        );
+        MvcResult uwResult = await().atMost(Duration.ofSeconds(10)).until(() -> {
+            MvcResult res = mockMvc.perform(get("/api/v1/deals/" + created.dealId())
+                            .header("X-User-Role", "ROLE_ANALYST")
+                            .header("X-User-Tab", "ANL001"))
+                    .andReturn();
+            DealResponse current = objectMapper.readValue(res.getResponse().getContentAsString(), DealResponse.class);
+            return current.status() == DealStatus.UNDERWRITING ? res : null;
+        }, org.hamcrest.Matchers.notNullValue());
+        DealResponse uwDeal = objectMapper.readValue(uwResult.getResponse().getContentAsString(), DealResponse.class);
+
+        // Gate 1: Manager CANNOT self-approve UNDERWRITING -> SIGNING (403); 4-eyes blocks analyst with same tab MGR001.
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStatus\":\"SIGNING\",\"expectedVersion\":" + uwDeal.version() + "}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_ANALYST")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetStatus\":\"SIGNING\",\"expectedVersion\":" + uwDeal.version() + "}"))
+                .andExpect(status().isForbidden());
 
         // Saga Compensation: DossierInvalidatedEvent rolls UNDERWRITING back to DOCS_PENDING and increments cycle to 2.
         kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, created.innHash(),
@@ -241,7 +309,21 @@ class DealApplicationIntegrationTest {
 
         DealResponse signingDeal = objectMapper.readValue(signingResult.getResponse().getContentAsString(), DealResponse.class);
 
-        // Optimistic lock test: first PATCH succeeds, stale PATCH with old expectedVersion returns 409 Conflict.
+        // approvedAmount > requestedAmount must fail with 400 Bad Request.
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "targetStatus": "CLOSED_WON",
+                                  "expectedVersion": %d,
+                                  "approvedAmount": 99000000.00
+                                }
+                                """.formatted(signingDeal.version())))
+                .andExpect(status().isBadRequest());
+
+        // Analyst cannot close deal in SIGNING; assigned manager MGR001 can.
         String closeBody = """
                 {
                   "targetStatus": "CLOSED_WON",
@@ -256,15 +338,43 @@ class DealApplicationIntegrationTest {
                         .header("X-User-Tab", "ANL001")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(closeBody))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(closeBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CLOSED_WON"));
 
+        // Stale PATCH with old expectedVersion returns 409 Conflict.
         mockMvc.perform(patch("/api/v1/deals/" + created.dealId() + "/status")
-                        .header("X-User-Role", "ROLE_ANALYST")
-                        .header("X-User-Tab", "ANL001")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(closeBody))
                 .andExpect(status().isConflict());
+
+        // Non-existent client returns 422 Unprocessable Entity.
+        UUID missingClient = UUID.randomUUID();
+        stubFor(com.github.tomakehurst.wiremock.client.WireMock.get(urlEqualTo("/api/v1/clients/id/" + missingClient))
+                .willReturn(aResponse().withStatus(404)));
+        mockMvc.perform(post("/api/v1/deals")
+                        .header("X-User-Role", "ROLE_MANAGER")
+                        .header("X-User-Tab", "MGR001")
+                        .header("Idempotency-Key", "missing-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "clientId": "%s",
+                                  "productType": "CREDIT_LINE",
+                                  "requestedAmount": 1000000.00,
+                                  "currency": "RUB",
+                                  "termMonths": 12
+                                }
+                                """.formatted(missingClient)))
+                .andExpect(status().isUnprocessableEntity());
 
         // Cursor pagination check.
         MvcResult pageRes = mockMvc.perform(get("/api/v1/deals")
@@ -278,6 +388,7 @@ class DealApplicationIntegrationTest {
                 pageRes.getResponse().getContentAsString(), new TypeReference<>() {
                 });
         assertThat(page.items()).extracting(DealResponse::dealId).contains(created.dealId());
+        assertThat(dealRepository.findById(created.dealId())).isPresent();
     }
 
     private void stubClientLookup(UUID clientId, String inn, String managerTab) {
