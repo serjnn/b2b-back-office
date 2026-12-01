@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -70,23 +71,25 @@ public class VerificationOrchestratorService {
 
             String inn = client.inn();
             String innHash = event.innHash();
+            BigDecimal requestedAmount = deal.requestedAmount();
             AntiFraudRequest antiFraudRequest = new AntiFraudRequest(
                     event.dealId(),
                     innHash,
                     inn,
                     event.entityType(),
                     event.productType(),
-                    deal.requestedAmount()
+                    requestedAmount
             );
 
-            CompletableFuture<CheckExecutionOutcome> fnsFuture = executeWithCache(
-                    CheckSource.FNS, innHash, () -> externalChecksClient.checkFnsAsync(inn));
-            CompletableFuture<CheckExecutionOutcome> sparkFuture = executeWithCache(
-                    CheckSource.SPARK, innHash, () -> externalChecksClient.checkSparkAsync(inn));
-            CompletableFuture<CheckExecutionOutcome> bkiFuture = executeWithCache(
-                    CheckSource.BKI, innHash, () -> externalChecksClient.checkBkiAsync(inn));
-            CompletableFuture<CheckExecutionOutcome> antiFraudFuture = executeWithCache(
-                    CheckSource.ANTIFRAUD, innHash, () -> externalChecksClient.checkAntiFraudAsync(antiFraudRequest));
+            CompletableFuture<CheckExecutionOutcome> fnsFuture = executeEntityCheckWithCache(
+                    CheckSource.FNS, innHash, requestedAmount, () -> externalChecksClient.checkFnsAsync(inn));
+            CompletableFuture<CheckExecutionOutcome> sparkFuture = executeEntityCheckWithCache(
+                    CheckSource.SPARK, innHash, requestedAmount, () -> externalChecksClient.checkSparkAsync(inn));
+            CompletableFuture<CheckExecutionOutcome> bkiFuture = executeEntityCheckWithCache(
+                    CheckSource.BKI, innHash, requestedAmount, () -> externalChecksClient.checkBkiAsync(inn));
+            // Anti-Fraud evaluates dealId, productType, and requestedAmount; never cache by innHash.
+            CompletableFuture<CheckExecutionOutcome> antiFraudFuture =
+                    externalChecksClient.checkAntiFraudAsync(antiFraudRequest);
 
             CompletableFuture.allOf(fnsFuture, sparkFuture, bkiFuture, antiFraudFuture).join();
 
@@ -128,10 +131,14 @@ public class VerificationOrchestratorService {
         }
     }
 
-    private CompletableFuture<CheckExecutionOutcome> executeWithCache(
+    private CompletableFuture<CheckExecutionOutcome> executeEntityCheckWithCache(
             CheckSource source,
             String innHash,
+            BigDecimal requestedAmount,
             Supplier<CompletableFuture<CheckExecutionOutcome>> remoteSupplier) {
+        if (!cacheService.isEntityCacheEligible(source, requestedAmount)) {
+            return remoteSupplier.get();
+        }
         return cacheService.getCachedExternalCheck(source, innHash)
                 .map(CompletableFuture::completedFuture)
                 .orElseGet(() -> remoteSupplier.get()

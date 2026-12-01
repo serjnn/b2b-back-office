@@ -30,6 +30,7 @@ import org.springframework.cloud.contract.wiremock.AutoConfigureWireMock;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.serializer.JsonDeserializer;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -72,6 +73,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "resilience4j.circuitbreaker.configs.default.sliding-window-size=4",
         "resilience4j.circuitbreaker.configs.default.failure-rate-threshold=50"
 })
+@ActiveProfiles("local-mock-auth")
 @AutoConfigureMockMvc
 @AutoConfigureWireMock(port = 0)
 @Testcontainers
@@ -139,7 +141,7 @@ class IntegrationGatewayIntegrationTest {
     }
 
     @Test
-    void shouldVerifyInParallelUseRedisCacheAndEnforceIdempotency() throws Exception {
+    void shouldVerifyInParallelCacheEntityChecksOnlyNeverCacheAntiFraudAndEnforceAuditIdor() throws Exception {
         UUID clientId = UUID.randomUUID();
         UUID dealId1 = UUID.randomUUID();
         UUID dealId2 = UUID.randomUUID();
@@ -148,8 +150,8 @@ class IntegrationGatewayIntegrationTest {
         String inn = "7707083893";
         String innHash = "hmac-happy-" + UUID.randomUUID();
 
-        stubClientAndDeal(clientId, inn, dealId1, "10000000.00");
-        stubClientAndDeal(clientId, inn, dealId2, "12000000.00");
+        stubClientAndDeal(clientId, inn, dealId1, "10000000.00", "MGR001");
+        stubClientAndDeal(clientId, inn, dealId2, "12000000.00", "MGR002");
         stubCleanExternalChecks(inn);
 
         try (KafkaConsumer<String, Object> resultsConsumer = createResultsConsumer("ig-happy-it")) {
@@ -171,19 +173,29 @@ class IntegrationGatewayIntegrationTest {
             assertThat(redisTemplate.hasKey("ext:cache:FNS:" + innHash)).isTrue();
             assertThat(redisTemplate.hasKey("ext:cache:SPARK:" + innHash)).isTrue();
             assertThat(redisTemplate.hasKey("ext:cache:BKI:" + innHash)).isTrue();
-            assertThat(redisTemplate.hasKey("ext:cache:ANTIFRAUD:" + innHash)).isTrue();
+            // F-01: ANTIFRAUD must NEVER be cached by innHash.
+            assertThat(redisTemplate.hasKey("ext:cache:ANTIFRAUD:" + innHash)).isFalse();
 
-            // Audit REST endpoint verification (401 without header, 200 with ROLE_ANALYST)
+            // Audit REST endpoint verification + strict manager IDOR check.
             mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1))
                     .andExpect(status().isUnauthorized());
+            mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1)
+                            .header("X-User-Role", "ROLE_MANAGER")
+                            .header("X-User-Tab", "MGR999"))
+                    .andExpect(status().isForbidden());
+            mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1)
+                            .header("X-User-Role", "ROLE_MANAGER")
+                            .header("X-User-Tab", "MGR001"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.length()").value(4));
             mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1)
                             .header("X-User-Role", "ROLE_ANALYST"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.length()").value(4));
 
-            // Duplicate eventId1 must be acked and skipped via Redis SETNX idempotency
+            // Duplicate eventId1 must be acked and skipped via Redis SETNX idempotency.
             kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, innHash, event1).get();
-            // Send second distinct event for SAME innHash -> must hit Redis cache for all 4 external checks
+            // Second distinct deal for SAME innHash -> hits FNS/SPARK/BKI cache, but MUST still invoke Anti-Fraud live!
             DossierReadyEvent event2 = new DossierReadyEvent(
                     eventId2, dealId2, clientId, innHash, EntityType.LEGAL_ENTITY, ProductType.CREDIT_LINE, 1, Instant.now());
             kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, innHash, event2).get();
@@ -193,12 +205,50 @@ class IntegrationGatewayIntegrationTest {
             assertThat(auditRepository.findByDealIdOrderByCreatedAtAsc(dealId2)).hasSize(4);
             assertThat(auditRepository.findByDealIdOrderByCreatedAtAsc(dealId1)).hasSize(4);
 
-            // WireMock must only have been called ONCE for each external endpoint despite 3 Kafka messages
+            // Entity registries called ONCE; Anti-Fraud called TWICE (once per deal).
             verify(exactly(1), getRequestedFor(urlEqualTo("/mock/fns/check/" + inn)));
             verify(exactly(1), getRequestedFor(urlEqualTo("/mock/spark/" + inn)));
             verify(exactly(1), getRequestedFor(urlEqualTo("/mock/bki/" + inn)));
-            verify(exactly(1), postRequestedFor(urlEqualTo("/mock/antifraud/evaluate"))
+            verify(exactly(2), postRequestedFor(urlEqualTo("/mock/antifraud/evaluate"))
                     .withRequestBody(matchingJsonPath("$.innHash", com.github.tomakehurst.wiremock.client.WireMock.equalTo(innHash))));
+        }
+    }
+
+    @Test
+    void shouldTriggerStopFactorFor600MDealEvenAfterClean100KDealForSameInn() throws Exception {
+        UUID clientId = UUID.randomUUID();
+        UUID smallDealId = UUID.randomUUID();
+        UUID hugeDealId = UUID.randomUUID();
+        String inn = "7707083893";
+        String innHash = "hmac-amount-bypass-" + UUID.randomUUID();
+
+        stubClientAndDeal(clientId, inn, smallDealId, "100000.00", "MGR001");
+        stubClientAndDeal(clientId, inn, hugeDealId, "600000000.00", "MGR001");
+        stubCleanFnsSparkBki(inn);
+
+        stubFor(post(urlEqualTo("/mock/antifraud/evaluate"))
+                .withRequestBody(matchingJsonPath("$.dealId", com.github.tomakehurst.wiremock.client.WireMock.equalTo(smallDealId.toString())))
+                .willReturn(aResponse().withHeader("Content-Type", "application/json")
+                        .withBody("{\"dealId\":\"" + smallDealId + "\",\"status\":\"OK\",\"riskScore\":10,\"reason\":\"Clean 100K\"}")));
+
+        stubFor(post(urlEqualTo("/mock/antifraud/evaluate"))
+                .withRequestBody(matchingJsonPath("$.dealId", com.github.tomakehurst.wiremock.client.WireMock.equalTo(hugeDealId.toString())))
+                .willReturn(aResponse().withHeader("Content-Type", "application/json")
+                        .withBody("{\"dealId\":\"" + hugeDealId + "\",\"status\":\"STOP_FACTOR\",\"riskScore\":95,\"reason\":\"Amount exceeds 500M threshold\"}")));
+
+        try (KafkaConsumer<String, Object> resultsConsumer = createResultsConsumer("ig-antifraud-gate1")) {
+            resultsConsumer.subscribe(List.of(KafkaTopics.VERIFICATION_RESULTS));
+
+            kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, innHash, new DossierReadyEvent(
+                    UUID.randomUUID(), smallDealId, clientId, innHash, EntityType.LEGAL_ENTITY, ProductType.CREDIT_LINE, 1, Instant.now())).get();
+            VerificationCompletedEvent smallResult = pollForVerdict(resultsConsumer, smallDealId);
+            assertThat(smallResult.verdict()).isEqualTo(VerificationVerdict.AUTO_APPROVE);
+
+            kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, innHash, new DossierReadyEvent(
+                    UUID.randomUUID(), hugeDealId, clientId, innHash, EntityType.LEGAL_ENTITY, ProductType.CREDIT_LINE, 1, Instant.now())).get();
+            VerificationCompletedEvent hugeResult = pollForVerdict(resultsConsumer, hugeDealId);
+            assertThat(hugeResult.verdict()).isEqualTo(VerificationVerdict.AUTO_REJECT);
+            assertThat(hugeResult.checkResults().get(CheckSource.ANTIFRAUD)).isEqualTo(CheckStatus.STOP_FACTOR);
         }
     }
 
@@ -208,14 +258,12 @@ class IntegrationGatewayIntegrationTest {
         String innSlow = "7707083111";
         stubCleanFnsSparkBki(innSlow);
 
-        // Unrelated DossierInvalidatedEvent must be ignored and acked safely without breaking the consumer
         kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, "inv-key", new DossierInvalidatedEvent(
                 UUID.randomUUID(), UUID.randomUUID(), "inv-key", "CHARTER", 2, "Revoked", Instant.now())).get();
 
-        // 1st slow call -> TimeLimiter (700ms) cancels 1500ms delay -> DEGRADED_FALLBACK -> MANUAL_REVIEW
         UUID dealSlow1 = UUID.randomUUID();
         String hashSlow1 = "hmac-slow-1-" + UUID.randomUUID();
-        stubClientAndDeal(clientSlow, innSlow, dealSlow1, "5000000.00");
+        stubClientAndDeal(clientSlow, innSlow, dealSlow1, "5000000.00", "MGR001");
         stubFor(post(urlEqualTo("/mock/antifraud/evaluate"))
                 .withRequestBody(matchingJsonPath("$.innHash", com.github.tomakehurst.wiremock.client.WireMock.equalTo(hashSlow1)))
                 .willReturn(aResponse()
@@ -223,18 +271,16 @@ class IntegrationGatewayIntegrationTest {
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"dealId\":\"" + dealSlow1 + "\",\"status\":\"OK\",\"riskScore\":10,\"reason\":\"Late\"}")));
 
-        // 2nd failing call -> 503 error -> CircuitBreaker trips to OPEN (minimum-number-of-calls=2)
         UUID dealSlow2 = UUID.randomUUID();
         String hashSlow2 = "hmac-slow-2-" + UUID.randomUUID();
-        stubClientAndDeal(clientSlow, innSlow, dealSlow2, "5000000.00");
+        stubClientAndDeal(clientSlow, innSlow, dealSlow2, "5000000.00", "MGR001");
         stubFor(post(urlEqualTo("/mock/antifraud/evaluate"))
                 .withRequestBody(matchingJsonPath("$.innHash", com.github.tomakehurst.wiremock.client.WireMock.equalTo(hashSlow2)))
                 .willReturn(aResponse().withStatus(503)));
 
-        // 3rd call when CircuitBreaker is OPEN -> must short-circuit without calling WireMock at all!
         UUID dealSlow3 = UUID.randomUUID();
         String hashSlow3 = "hmac-slow-3-" + UUID.randomUUID();
-        stubClientAndDeal(clientSlow, innSlow, dealSlow3, "5000000.00");
+        stubClientAndDeal(clientSlow, innSlow, dealSlow3, "5000000.00", "MGR001");
 
         try (KafkaConsumer<String, Object> resultsConsumer = createResultsConsumer("ig-resilience-it")) {
             resultsConsumer.subscribe(List.of(KafkaTopics.VERIFICATION_RESULTS));
@@ -245,7 +291,6 @@ class IntegrationGatewayIntegrationTest {
             VerificationCompletedEvent slowResult1 = pollForVerdict(resultsConsumer, dealSlow1);
             assertThat(slowResult1.verdict()).isEqualTo(VerificationVerdict.MANUAL_REVIEW);
             assertThat(slowResult1.checkResults().get(CheckSource.ANTIFRAUD)).isEqualTo(CheckStatus.DEGRADED_FALLBACK);
-            // Degraded fallback must NOT be cached in Redis
             assertThat(redisTemplate.hasKey("ext:cache:ANTIFRAUD:" + hashSlow1)).isFalse();
 
             kafkaTemplate.send(KafkaTopics.DOCUMENTS_EVENTS, hashSlow2, new DossierReadyEvent(
@@ -268,13 +313,12 @@ class IntegrationGatewayIntegrationTest {
             verify(exactly(0), postRequestedFor(urlEqualTo("/mock/antifraud/evaluate"))
                     .withRequestBody(matchingJsonPath("$.innHash", com.github.tomakehurst.wiremock.client.WireMock.equalTo(hashSlow3))));
 
-            // Verify STOP_FACTOR -> AUTO_REJECT even when CircuitBreaker is reset/open
             cb.transitionToClosedState();
             UUID clientStop = UUID.randomUUID();
             UUID dealStop = UUID.randomUUID();
             String innStop = "7707083999";
             String hashStop = "hmac-stop-" + UUID.randomUUID();
-            stubClientAndDeal(clientStop, innStop, dealStop, "5000000.00");
+            stubClientAndDeal(clientStop, innStop, dealStop, "5000000.00", "MGR001");
             stubFor(get(urlEqualTo("/mock/fns/check/" + innStop))
                     .willReturn(aResponse().withHeader("Content-Type", "application/json")
                             .withBody("{\"inn\":\"" + innStop + "\",\"status\":\"STOP_FACTOR\",\"active\":false,\"hasTaxArrears\":true,\"accountFrozen\":true,\"details\":\"Freeze\"}")));
@@ -297,13 +341,13 @@ class IntegrationGatewayIntegrationTest {
         }
     }
 
-    private void stubClientAndDeal(UUID clientId, String inn, UUID dealId, String amount) {
+    private void stubClientAndDeal(UUID clientId, String inn, UUID dealId, String amount, String managerTab) {
         stubFor(get(urlEqualTo("/api/v1/clients/id/" + clientId))
                 .willReturn(aResponse().withHeader("Content-Type", "application/json")
                         .withBody("{\"clientId\":\"" + clientId + "\",\"entityType\":\"LEGAL_ENTITY\",\"inn\":\"" + inn + "\"}")));
         stubFor(get(urlEqualTo("/api/v1/deals/" + dealId))
                 .willReturn(aResponse().withHeader("Content-Type", "application/json")
-                        .withBody("{\"dealId\":\"" + dealId + "\",\"clientId\":\"" + clientId + "\",\"productType\":\"CREDIT_LINE\",\"requestedAmount\":" + amount + "}")));
+                        .withBody("{\"dealId\":\"" + dealId + "\",\"clientId\":\"" + clientId + "\",\"productType\":\"CREDIT_LINE\",\"requestedAmount\":" + amount + ",\"managerTabNumber\":\"" + managerTab + "\"}")));
     }
 
     private void stubCleanFnsSparkBki(String inn) {

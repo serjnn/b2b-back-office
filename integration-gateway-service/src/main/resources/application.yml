@@ -57,9 +57,14 @@ corp:
     deal-application-base-url: ${DEAL_APPLICATION_BASE_URL:http://localhost:8082}
     idempotency-ttl: 72h
     external-cache-ttl: 24h
+    fns-cache-ttl: 15m
+    high-value-cache-bypass-threshold: 100000000
     executor-core-pool-size: 8
     executor-max-pool-size: 16
     executor-queue-capacity: 100
+  security:
+    mock-headers-enabled: false
+    jwt-hmac-secret: ${JWT_HMAC_SECRET:}
 
 spring.cloud.openfeign:
   client:
@@ -130,4 +135,6 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      probes:
+        enabled: true

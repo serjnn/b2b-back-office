@@ -11,6 +11,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -48,7 +50,24 @@ public class ExternalCheckCacheService {
         }
     }
 
+    /**
+     * Anti-Fraud checks depend on deal amount and product type and MUST NEVER be cached by innHash.
+     * High-value corporate deals above the configured threshold also bypass entity-level registry caches.
+     */
+    public boolean isEntityCacheEligible(CheckSource source, BigDecimal requestedAmount) {
+        if (source == null || source == CheckSource.ANTIFRAUD) {
+            return false;
+        }
+        if (requestedAmount != null && requestedAmount.compareTo(properties.highValueCacheBypassThreshold()) > 0) {
+            return false;
+        }
+        return true;
+    }
+
     public Optional<CheckExecutionOutcome> getCachedExternalCheck(CheckSource source, String innHash) {
+        if (source == CheckSource.ANTIFRAUD) {
+            return Optional.empty();
+        }
         String key = cacheKey(source, innHash);
         try {
             String raw = redisTemplate.opsForValue().get(key);
@@ -70,14 +89,17 @@ public class ExternalCheckCacheService {
     }
 
     public void putCachedExternalCheck(CheckSource source, String innHash, CheckExecutionOutcome outcome) {
-        // Never cache degraded Resilience4j fallback states so subsequent requests recover automatically.
-        if (outcome.status() == CheckStatus.DEGRADED_FALLBACK || outcome.cacheHit()) {
+        // Never cache Anti-Fraud (amount/deal-specific) or degraded Resilience4j fallback states.
+        if (source == CheckSource.ANTIFRAUD
+                || outcome.status() == CheckStatus.DEGRADED_FALLBACK
+                || outcome.cacheHit()) {
             return;
         }
         String key = cacheKey(source, innHash);
+        Duration ttl = source == CheckSource.FNS ? properties.fnsCacheTtl() : properties.externalCacheTtl();
         try {
             String json = objectMapper.writeValueAsString(new CachedOutcome(outcome.status(), outcome.details()));
-            redisTemplate.opsForValue().set(key, json, properties.externalCacheTtl());
+            redisTemplate.opsForValue().set(key, json, ttl);
         } catch (JsonProcessingException | RuntimeException ex) {
             log.warn("Redis write failed for key={}: {}", key, ex.getMessage());
         }

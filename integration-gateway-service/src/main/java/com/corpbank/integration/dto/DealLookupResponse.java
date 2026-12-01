@@ -11,6 +11,7 @@ public record DealLookupResponse(
         UUID dealId,
         UUID clientId,
         ProductType productType,
-        BigDecimal requestedAmount
+        BigDecimal requestedAmount,
+        String managerTabNumber
 ) {
 }
