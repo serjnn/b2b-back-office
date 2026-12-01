@@ -42,12 +42,13 @@
   - *Notes:* Bracketed YAML checklist keys (`[LEGAL_ENTITY:CREDIT_LINE]`, etc.) in `application.yml` so Spring Boot preserves `:` and `_` verbatim; `Dossier` retains all MinIO objects on `DELETE` revocation and only increments `verificationCycleId` when an active `VALIDATED` version is revoked; verified 4/4 `document-vault-service` tests (`MongoDBContainer`, `KafkaContainer`, `pgsty/minio`, WireMock) and live `/actuator/health` = `UP`.
 
 ## Phase 5: `integration-gateway-service` (Port 8084)
-- [ ] Liquibase migrations (`audit` schema) and `VerificationAudit` JPA entity
-- [ ] `DossierReadyEvent` manual-ack consumer + Redis idempotency (`SETNX idemp:verify:{eventId}`, TTL 72h)
-- [ ] Parallel bounded `ExecutorService` calls to FNS, SPARK, BKI, Anti-Fraud with Redis caching (`ext:cache:{source}:{innHash}`, TTL 24h)
-- [ ] Resilience4j (`CircuitBreaker`, `TimeLimiter`, `Bulkhead`) fallbacks (`DEGRADED_FALLBACK`) and verdict aggregation
-- [ ] Unit tests + Testcontainers (PostgreSQL + Redis + Kafka + WireMock) + `Dockerfile`
-- [ ] Phase 5 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] Liquibase migrations (`audit` schema) and `VerificationAudit` JPA entity
+- [x] `DossierReadyEvent` manual-ack consumer + Redis idempotency (`SETNX idemp:verify:{eventId}`, TTL 72h)
+- [x] Parallel bounded `ExecutorService` calls to FNS, SPARK, BKI, Anti-Fraud with Redis caching (`ext:cache:{source}:{innHash}`, TTL 24h)
+- [x] Resilience4j (`CircuitBreaker`, `TimeLimiter`, `Bulkhead`) fallbacks (`DEGRADED_FALLBACK`) and verdict aggregation
+- [x] Unit tests + Testcontainers (PostgreSQL + Redis + Kafka + WireMock) + `Dockerfile`
+- [x] Phase 5 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* Kept `@CircuitBreaker(fallbackMethod=...)` outermost around `@TimeLimiter` and `@Bulkhead` so timeouts record circuit failures and never cache `DEGRADED_FALLBACK` in Redis; consumer ignores and acks `DossierInvalidatedEvent` safely and releases idempotency lock on transient errors for DLT retry; verified 5/5 tests and live `/actuator/health` = `UP`.
 
 ## Phase 6: `reporting-export-service` (Port 8086)
 - [ ] Read-only HikariCP pool (`reporting_user`, `maximum-pool-size=10`, `read-only=true`) + streaming JDBC `fetchSize=500`

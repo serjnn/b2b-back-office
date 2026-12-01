@@ -21,6 +21,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -32,6 +33,7 @@ import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
@@ -52,12 +54,12 @@ import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.reset;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -130,6 +132,12 @@ class IntegrationGatewayIntegrationTest {
     @Autowired
     private CircuitBreakerRegistry circuitBreakerRegistry;
 
+    @BeforeEach
+    void resetWireMockAndCircuitBreakers() {
+        reset();
+        circuitBreakerRegistry.getAllCircuitBreakers().forEach(CircuitBreaker::transitionToClosedState);
+    }
+
     @Test
     void shouldVerifyInParallelUseRedisCacheAndEnforceIdempotency() throws Exception {
         UUID clientId = UUID.randomUUID();
@@ -166,9 +174,9 @@ class IntegrationGatewayIntegrationTest {
             assertThat(redisTemplate.hasKey("ext:cache:ANTIFRAUD:" + innHash)).isTrue();
 
             // Audit REST endpoint verification (401 without header, 200 with ROLE_ANALYST)
-            mockMvc.perform(get("/api/v1/verifications/{dealId}", dealId1))
+            mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1))
                     .andExpect(status().isUnauthorized());
-            mockMvc.perform(get("/api/v1/verifications/{dealId}", dealId1)
+            mockMvc.perform(MockMvcRequestBuilders.get("/api/v1/verifications/{dealId}", dealId1)
                             .header("X-User-Role", "ROLE_ANALYST"))
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.length()").value(4));
