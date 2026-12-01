@@ -10,11 +10,12 @@
   - *Notes:* Used `pgsty/minio:latest` and `pgsty/mc:latest` because official Docker Hub `minio/*` repositories were removed. Added `ALTER DEFAULT PRIVILEGES FOR ROLE profile_user` / `deals_user` so `reporting_user` gets `SELECT` on Liquibase-created tables. Host Postgres port is configurable via `${POSTGRES_HOST_PORT:-5432}` (`5433` used locally because local PostgreSQL 17 occupies `5432`).
 
 ## Phase 1: `external-mocks-service` (Port 8085)
-- [ ] Scaffold `external-mocks-service` with Spring Web, Kafka, Actuator, Logback PII masking
-- [ ] Implement mock controllers (MDM, FNS, SPARK, BKI, Anti-Fraud with delay/error headers, CryptoPro EDS)
-- [ ] Implement ABS Kafka consumer on `corp.deals.closed` and `GET /mock/abs/received-deals`
-- [ ] Add unit/WebMvc tests and `Dockerfile`
-- [ ] Phase 1 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] Scaffold `external-mocks-service` with Spring Web, Kafka, Actuator, Logback PII masking
+- [x] Implement mock controllers (MDM, FNS, SPARK, BKI, Anti-Fraud with delay/error headers, CryptoPro EDS)
+- [x] Implement ABS Kafka consumer on `corp.deals.closed` and `GET /mock/abs/received-deals`
+- [x] Add unit/WebMvc tests and `Dockerfile`
+- [x] Phase 1 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* Verified WebMvc + EmbeddedKafka tests (5/5 passed), live endpoints on `:8085`, Kafka partition assignment on `corp.deals.closed-0..5`, and Logback PII redaction (`inn=7707******`).
 
 ## Phase 2: `client-profile-service` (Port 8081)
 - [ ] Liquibase migrations (`client_profile` schema) and JPA entities (`Holding`, `Client`, `LegalEntity`, `IndividualEntrepreneur`, `ManagerAssignment`)
