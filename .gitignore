@@ -1,0 +1,19 @@
+# Target artifacts
+target/
+!.mvn/wrapper/maven-wrapper.jar
+build/
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs & temp
+*.log
+*.tmp
+logs/
+
+# Env overrides
+.env

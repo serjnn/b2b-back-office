@@ -1,0 +1,58 @@
+# Implementation Progress — B2B Corporate Banking Operations Platform
+
+## Phase 0: Project Skeleton, Shared Common Module & Infrastructure
+- [x] Initialize Git repository and `.gitignore`
+- [x] Initialize multi-module Maven build (`pom.xml`, `mvnw`, Java 17, Spring Boot 3.3.4, Spring Cloud 2023.0.3)
+- [x] Implement `common-lib` (`ApiErrorResponse`, `CursorPageResponse`, `CursorCodec`, `HmacPartitionKeyGenerator`, `PiiMaskingConverter`, Kafka event `record` contracts)
+- [x] Add unit tests for `common-lib` (HMAC, Base64 cursor codec, PII masking, JSON serialization of events)
+- [ ] Add `docker-compose.yml` and `docker/postgres/init-schemas.sql` (PostgreSQL 16, MongoDB 7, Redis 7, Kafka KRaft + topic init, MinIO + bucket init)
+- [ ] Phase 0 Gate: `docker compose up -d` starts infrastructure cleanly & `./mvnw test` passes
+
+## Phase 1: `external-mocks-service` (Port 8085)
+- [ ] Scaffold `external-mocks-service` with Spring Web, Kafka, Actuator, Logback PII masking
+- [ ] Implement mock controllers (MDM, FNS, SPARK, BKI, Anti-Fraud with delay/error headers, CryptoPro EDS)
+- [ ] Implement ABS Kafka consumer on `corp.deals.closed` and `GET /mock/abs/received-deals`
+- [ ] Add unit/WebMvc tests and `Dockerfile`
+- [ ] Phase 1 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 2: `client-profile-service` (Port 8081)
+- [ ] Liquibase migrations (`client_profile` schema) and JPA entities (`Holding`, `Client`, `LegalEntity`, `IndividualEntrepreneur`, `ManagerAssignment`)
+- [ ] Polymorphic `ClientCreateRequest`, Jakarta Validation, RBAC headers (`X-User-Role`, `X-User-Tab`) & IDOR protection
+- [ ] Redis cache-aside (`client:card:{inn}`, TTL 20m), Feign fallback to MDM outside `@Transactional`, cursor pagination
+- [ ] Unit tests + Testcontainers (PostgreSQL + Redis + WireMock) + N+1 query count verification + `Dockerfile`
+- [ ] Phase 2 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 3: `deal-application-service` (Port 8082)
+- [ ] Liquibase migrations (`deals` schema) and JPA entities (`Deal`, `DealStatusHistory`, `OutboxEvent`)
+- [ ] Finite State Machine, optimistic locking (`@Version` -> `409 Conflict`), Transactional Outbox poller (`FOR UPDATE SKIP LOCKED`)
+- [ ] Kafka consumers (`DossierReadyEvent`, `DossierInvalidatedEvent` compensation rollback, `VerificationCompletedEvent` with `verificationCycleId` check)
+- [ ] Unit tests + Testcontainers (PostgreSQL + Kafka) + `Dockerfile`
+- [ ] Phase 3 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 4: `document-vault-service` (Port 8083)
+- [ ] MongoDB `Dossier` document & unique `dealId` index, checklist rules `@ConfigurationProperties` record
+- [ ] MinIO S3 upload, SHA-256 checksum, CryptoPro Feign verification (outside DB/Kafka transactions), `DossierReadyEvent`
+- [ ] Idempotent `DealCreatedEvent` consumer and `DELETE` revocation flow (`REVOKED`, increment `verificationCycleId`, `DossierInvalidatedEvent`)
+- [ ] Unit tests + Testcontainers (MongoDB + MinIO + Kafka + WireMock) + `Dockerfile`
+- [ ] Phase 4 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 5: `integration-gateway-service` (Port 8084)
+- [ ] Liquibase migrations (`audit` schema) and `VerificationAudit` JPA entity
+- [ ] `DossierReadyEvent` manual-ack consumer + Redis idempotency (`SETNX idemp:verify:{eventId}`, TTL 72h)
+- [ ] Parallel bounded `ExecutorService` calls to FNS, SPARK, BKI, Anti-Fraud with Redis caching (`ext:cache:{source}:{innHash}`, TTL 24h)
+- [ ] Resilience4j (`CircuitBreaker`, `TimeLimiter`, `Bulkhead`) fallbacks (`DEGRADED_FALLBACK`) and verdict aggregation
+- [ ] Unit tests + Testcontainers (PostgreSQL + Redis + Kafka + WireMock) + `Dockerfile`
+- [ ] Phase 5 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 6: `reporting-export-service` (Port 8086)
+- [ ] Read-only HikariCP pool (`reporting_user`, `maximum-pool-size=10`, `read-only=true`) + streaming JDBC `fetchSize=500`
+- [ ] Streaming `SXSSFWorkbook(100)` Excel export (`GET /api/v1/reports/deals/export`) with `dispose()` in `finally` & export audit log
+- [ ] Funnel SLA analytics endpoint (`GET /api/v1/reports/funnel`)
+- [ ] 5,000-row Testcontainers PostgreSQL integration test parsing `.xlsx` + `Dockerfile`
+- [ ] Phase 6 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+
+## Phase 7: Full System Integration & End-to-End Verification
+- [ ] Build all 6 Docker images and start full stack via `docker compose up -d --build`
+- [ ] Run automated E2E verification script covering Scenarios A, B, and C
+- [ ] Finalize `README.md` with architecture summary and `curl` walkthroughs
+- [ ] Final verification & Git commit
