@@ -48,7 +48,7 @@ class MockControllersWebMvcTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.entityType").value(EntityType.LEGAL_ENTITY.name()))
                 .andExpect(jsonPath("$.kpp").value("770701001"))
-                .andExpect(jsonPath("$.ogrn").value("1027707083893"));
+                .andExpect(jsonPath("$.ogrn").value("1027707083898"));
 
         mockMvc.perform(get("/mock/mdm/organizations/770708389312"))
                 .andExpect(status().isOk())

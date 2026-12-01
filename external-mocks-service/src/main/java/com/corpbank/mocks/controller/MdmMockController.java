@@ -1,6 +1,7 @@
 package com.corpbank.mocks.controller;
 
 import com.corpbank.common.domain.EntityType;
+import com.corpbank.common.validation.TaxIdChecksums;
 import com.corpbank.mocks.controller.MockExceptionHandler.MockNotFoundException;
 import com.corpbank.mocks.dto.MdmOrganizationResponse;
 import jakarta.validation.constraints.Pattern;
@@ -32,10 +33,11 @@ public class MdmMockController {
         }
         if (inn.length() == 10) {
             String suffix = inn.substring(6);
+            String ogrn = TaxIdChecksums.computeOgrn13("102" + inn.substring(0, 9));
             return new MdmOrganizationResponse(
                     inn,
                     EntityType.LEGAL_ENTITY,
-                    "102" + inn,
+                    ogrn,
                     inn.substring(0, 4) + "01001",
                     "OOO Corporate Partner " + suffix,
                     "CorpPartner-" + suffix,
@@ -49,10 +51,11 @@ public class MdmMockController {
             );
         }
         String suffix = inn.substring(8);
+        String ogrnip = TaxIdChecksums.computeOgrnip15("318" + inn.substring(0, 11));
         return new MdmOrganizationResponse(
                 inn,
                 EntityType.IE,
-                "318" + inn,
+                ogrnip,
                 null,
                 null,
                 null,
