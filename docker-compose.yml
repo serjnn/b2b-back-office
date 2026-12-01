@@ -142,6 +142,29 @@ services:
     networks:
       - corp-bank-net
 
+  external-mocks-service:
+    build:
+      context: .
+      dockerfile: external-mocks-service/Dockerfile
+    container_name: corp-external-mocks
+    restart: unless-stopped
+    ports:
+      - "8085:8085"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: corp-kafka:29092
+    depends_on:
+      corp-kafka:
+        condition: service_healthy
+      corp-kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8085/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - corp-bank-net
+
 networks:
   corp-bank-net:
     name: corp-bank-net
