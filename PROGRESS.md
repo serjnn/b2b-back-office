@@ -5,8 +5,9 @@
 - [x] Initialize multi-module Maven build (`pom.xml`, `mvnw`, Java 17, Spring Boot 3.3.4, Spring Cloud 2023.0.3)
 - [x] Implement `common-lib` (`ApiErrorResponse`, `CursorPageResponse`, `CursorCodec`, `HmacPartitionKeyGenerator`, `PiiMaskingConverter`, Kafka event `record` contracts)
 - [x] Add unit tests for `common-lib` (HMAC, Base64 cursor codec, PII masking, JSON serialization of events)
-- [ ] Add `docker-compose.yml` and `docker/postgres/init-schemas.sql` (PostgreSQL 16, MongoDB 7, Redis 7, Kafka KRaft + topic init, MinIO + bucket init)
-- [ ] Phase 0 Gate: `docker compose up -d` starts infrastructure cleanly & `./mvnw test` passes
+- [x] Add `docker-compose.yml` and `docker/postgres/init-schemas.sql` (PostgreSQL 16, MongoDB 7, Redis 7, Kafka KRaft + topic init, MinIO + bucket init)
+- [x] Phase 0 Gate: `docker compose up -d` starts infrastructure cleanly & `./mvnw test` passes
+  - *Notes:* Used `pgsty/minio:latest` and `pgsty/mc:latest` because official Docker Hub `minio/*` repositories were removed. Added `ALTER DEFAULT PRIVILEGES FOR ROLE profile_user` / `deals_user` so `reporting_user` gets `SELECT` on Liquibase-created tables. Host Postgres port is configurable via `${POSTGRES_HOST_PORT:-5432}` (`5433` used locally because local PostgreSQL 17 occupies `5432`).
 
 ## Phase 1: `external-mocks-service` (Port 8085)
 - [ ] Scaffold `external-mocks-service` with Spring Web, Kafka, Actuator, Logback PII masking
