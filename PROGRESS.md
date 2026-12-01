@@ -59,7 +59,8 @@
   - *Notes:* `@Transactional(readOnly = true)` ensures PostgreSQL `autoCommit=false` for server-side cursor streaming (`fetchSize=500`); `SXSSFWorkbook(100)` streams rows directly from `ResultSet` with `dispose()`/`close()` in `finally`; verified 5,000-row `.xlsx` generation/parsing as `reporting_user` and live `/actuator/health` = `UP`.
 
 ## Phase 7: Full System Integration & End-to-End Verification
-- [ ] Build all 6 Docker images and start full stack via `docker compose up -d --build`
-- [ ] Run automated E2E verification script covering Scenarios A, B, and C
-- [ ] Finalize `README.md` with architecture summary and `curl` walkthroughs
-- [ ] Final verification & Git commit
+- [x] Build all 6 Docker images and start full stack via `docker compose up -d --build`
+- [x] Run automated E2E verification script covering Scenarios A, B, and C
+- [x] Finalize `README.md` with architecture summary and `curl` walkthroughs
+- [x] Final verification & Git commit
+  - *Notes:* Verified all 11 containers healthy in Docker Compose (`corp-postgres`, `corp-mongo`, `corp-redis`, `corp-kafka`, `corp-minio`, plus all 6 Spring Boot microservices on ports `8081`-`8086`), `e2e-verify.sh` Scenarios A, B, C + Excel/Funnel reporting passing end-to-end, and full `./mvnw test -B` reactor pass.
