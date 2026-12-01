@@ -34,11 +34,12 @@
   - *Notes:* Outbox relay splits short `FOR UPDATE SKIP LOCKED` claims from Kafka `.get()` calls outside `@Transactional` with consecutive-failure load shedding. Verified `reporting_user` SELECT grant on `deals.deals` and `deals.deal_status_history`.
 
 ## Phase 4: `document-vault-service` (Port 8083)
-- [ ] MongoDB `Dossier` document & unique `dealId` index, checklist rules `@ConfigurationProperties` record
-- [ ] MinIO S3 upload, SHA-256 checksum, CryptoPro Feign verification (outside DB/Kafka transactions), `DossierReadyEvent`
-- [ ] Idempotent `DealCreatedEvent` consumer and `DELETE` revocation flow (`REVOKED`, increment `verificationCycleId`, `DossierInvalidatedEvent`)
-- [ ] Unit tests + Testcontainers (MongoDB + MinIO + Kafka + WireMock) + `Dockerfile`
-- [ ] Phase 4 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] MongoDB `Dossier` document & unique `dealId` index, checklist rules `@ConfigurationProperties` record
+- [x] MinIO S3 upload, SHA-256 checksum, CryptoPro Feign verification (outside DB/Kafka transactions), `DossierReadyEvent`
+- [x] Idempotent `DealCreatedEvent` consumer and `DELETE` revocation flow (`REVOKED`, increment `verificationCycleId`, `DossierInvalidatedEvent`)
+- [x] Unit tests + Testcontainers (MongoDB + MinIO + Kafka + WireMock) + `Dockerfile`
+- [x] Phase 4 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* Bracketed YAML checklist keys (`[LEGAL_ENTITY:CREDIT_LINE]`, etc.) in `application.yml` so Spring Boot preserves `:` and `_` verbatim; `Dossier` retains all MinIO objects on `DELETE` revocation and only increments `verificationCycleId` when an active `VALIDATED` version is revoked; verified 4/4 `document-vault-service` tests (`MongoDBContainer`, `KafkaContainer`, `pgsty/minio`, WireMock) and live `/actuator/health` = `UP`.
 
 ## Phase 5: `integration-gateway-service` (Port 8084)
 - [ ] Liquibase migrations (`audit` schema) and `VerificationAudit` JPA entity
