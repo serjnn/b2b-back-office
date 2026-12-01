@@ -196,6 +196,38 @@ services:
     networks:
       - corp-bank-net
 
+  deal-application-service:
+    build:
+      context: .
+      dockerfile: deal-application-service/Dockerfile
+    container_name: corp-deal-application
+    restart: unless-stopped
+    ports:
+      - "8082:8082"
+    environment:
+      DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank?currentSchema=deals
+      DB_USERNAME: deals_user
+      DB_PASSWORD: D3als_Usr2026!
+      KAFKA_BOOTSTRAP_SERVERS: corp-kafka:29092
+      CLIENT_PROFILE_BASE_URL: http://client-profile-service:8081
+      HMAC_PEPPER: corp-bank-2026-hmac-pepper-secret
+    depends_on:
+      corp-postgres:
+        condition: service_healthy
+      corp-kafka:
+        condition: service_healthy
+      corp-kafka-init:
+        condition: service_completed_successfully
+      client-profile-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8082/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - corp-bank-net
+
 networks:
   corp-bank-net:
     name: corp-bank-net

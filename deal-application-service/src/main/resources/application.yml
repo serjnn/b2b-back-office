@@ -1,0 +1,69 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: deal-application-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/corp_bank?currentSchema=deals}
+    username: ${DB_USERNAME:deals_user}
+    password: ${DB_PASSWORD:D3als_Usr2026!}
+    hikari:
+      maximum-pool-size: 15
+      connection-timeout: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        default_schema: deals
+        default_batch_fetch_size: 20
+        jdbc.time_zone: UTC
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+    default-schema: deals
+    liquibase-schema: deals
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: deal-application-service
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        spring.json.trusted.packages: com.corpbank.common.event
+        spring.json.use.type.headers: true
+    listener:
+      ack-mode: record
+
+corp:
+  deals:
+    client-profile-base-url: ${CLIENT_PROFILE_BASE_URL:http://localhost:8081}
+    hmac-pepper: ${HMAC_PEPPER:corp-bank-2026-hmac-pepper-secret}
+    outbox-batch-size: 50
+    outbox-send-timeout-ms: 3000
+    outbox-max-consecutive-failures: 5
+
+spring.cloud.openfeign:
+  client:
+    config:
+      client-profile-client:
+        connect-timeout: 2000
+        read-timeout: 3000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
