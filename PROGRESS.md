@@ -26,11 +26,12 @@
   - *Notes:* Verified keyset cursor pagination without `OFFSET` (<= 2 SQL statements per page via Hibernate `Statistics`), IDOR blocking even on Redis cache hit, live MDM fallback against `external-mocks-service`, and `reporting_user` SELECT grant.
 
 ## Phase 3: `deal-application-service` (Port 8082)
-- [ ] Liquibase migrations (`deals` schema) and JPA entities (`Deal`, `DealStatusHistory`, `OutboxEvent`)
-- [ ] Finite State Machine, optimistic locking (`@Version` -> `409 Conflict`), Transactional Outbox poller (`FOR UPDATE SKIP LOCKED`)
-- [ ] Kafka consumers (`DossierReadyEvent`, `DossierInvalidatedEvent` compensation rollback, `VerificationCompletedEvent` with `verificationCycleId` check)
-- [ ] Unit tests + Testcontainers (PostgreSQL + Kafka) + `Dockerfile`
-- [ ] Phase 3 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] Liquibase migrations (`deals` schema) and JPA entities (`Deal`, `DealStatusHistory`, `OutboxEvent`)
+- [x] Finite State Machine, optimistic locking (`@Version` -> `409 Conflict`), Transactional Outbox poller (`FOR UPDATE SKIP LOCKED`)
+- [x] Kafka consumers (`DossierReadyEvent`, `DossierInvalidatedEvent` compensation rollback, `VerificationCompletedEvent` with `verificationCycleId` check)
+- [x] Unit tests + Testcontainers (PostgreSQL + Kafka) + `Dockerfile`
+- [x] Phase 3 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* Outbox relay splits short `FOR UPDATE SKIP LOCKED` claims from Kafka `.get()` calls outside `@Transactional` with consecutive-failure load shedding. Verified `reporting_user` SELECT grant on `deals.deals` and `deals.deal_status_history`.
 
 ## Phase 4: `document-vault-service` (Port 8083)
 - [ ] MongoDB `Dossier` document & unique `dealId` index, checklist rules `@ConfigurationProperties` record
