@@ -5,6 +5,7 @@ import com.corpbank.client.domain.IndividualEntrepreneur;
 import com.corpbank.client.domain.LegalEntity;
 import com.corpbank.client.domain.ManagerAssignment;
 import com.corpbank.client.dto.ClientResponse;
+import org.hibernate.Hibernate;
 
 import java.util.UUID;
 
@@ -17,14 +18,15 @@ public final class ClientMapper {
     }
 
     public static ClientResponse toResponse(
-            Client client,
+            Client rawClient,
             ManagerAssignment activeAssignment,
             HoldingSummary holdingSummary) {
 
+        Object unwrapped = Hibernate.unproxy(rawClient);
         String managerTab = activeAssignment != null ? activeAssignment.getManagerTabNumber() : null;
         String departmentCode = activeAssignment != null ? activeAssignment.getDepartmentCode() : null;
 
-        if (client instanceof LegalEntity le) {
+        if (unwrapped instanceof LegalEntity le) {
             return new ClientResponse(
                     le.getClientId(),
                     le.resolveEntityType(),
@@ -50,7 +52,7 @@ public final class ClientMapper {
             );
         }
 
-        if (client instanceof IndividualEntrepreneur ie) {
+        if (unwrapped instanceof IndividualEntrepreneur ie) {
             return new ClientResponse(
                     ie.getClientId(),
                     ie.resolveEntityType(),
@@ -76,6 +78,6 @@ public final class ClientMapper {
             );
         }
 
-        throw new IllegalStateException("Unsupported client subtype: " + client.getClass().getName());
+        throw new IllegalStateException("Unsupported client subtype: " + unwrapped.getClass().getName());
     }
 }

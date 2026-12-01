@@ -35,6 +35,9 @@ corp:
   client:
     mdm-base-url: ${MDM_BASE_URL:http://localhost:8085}
     cache-ttl: 20m
+  security:
+    mock-headers-enabled: false
+    jwt-hmac-secret: ${JWT_HMAC_SECRET:}
 
 spring.cloud.openfeign:
   client:
@@ -50,4 +53,6 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: when_authorized
+      probes:
+        enabled: true

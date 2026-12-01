@@ -93,6 +93,11 @@ public abstract class Client {
 
     public abstract String resolveDisplayName();
 
+    /**
+     * Used when creating a new {@link Client} before any persisted assignments exist.
+     * For existing clients, {@code ManagerAssignmentRepository.deactivateActiveByClientId} must flush
+     * deactivation before inserting a new active row to satisfy {@code uq_active_manager_per_client}.
+     */
     public void assignActiveManager(String managerTabNumber, String departmentCode) {
         for (ManagerAssignment existing : managerAssignments) {
             if (existing.isActive()) {

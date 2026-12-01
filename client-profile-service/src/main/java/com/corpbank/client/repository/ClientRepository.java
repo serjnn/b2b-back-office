@@ -1,7 +1,9 @@
 package com.corpbank.client.repository;
 
 import com.corpbank.client.domain.Client;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -13,6 +15,10 @@ import java.util.UUID;
 public interface ClientRepository extends JpaRepository<Client, UUID> {
 
     boolean existsByInn(String inn);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from Client c where c.inn = :inn")
+    Optional<Client> findByInnForUpdate(@Param("inn") String inn);
 
     @Query("""
             select distinct c from Client c

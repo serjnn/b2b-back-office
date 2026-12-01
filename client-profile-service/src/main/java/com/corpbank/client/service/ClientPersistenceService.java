@@ -25,10 +25,12 @@ import com.corpbank.common.domain.EntityType;
 import com.corpbank.common.pagination.CursorCodec;
 import com.corpbank.common.pagination.CursorPageResponse;
 import com.corpbank.common.pagination.CursorToken;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -77,7 +79,8 @@ public class ClientPersistenceService {
 
     @Transactional
     public ClientResponse createClient(ClientCreateRequest request, String effectiveManagerTab) {
-        if (clientRepository.existsByInn(request.inn())) {
+        String normalizedInn = request.inn().trim();
+        if (clientRepository.existsByInn(normalizedInn)) {
             throw new DuplicateClientException("Client with INN already exists");
         }
 
@@ -95,7 +98,7 @@ public class ClientPersistenceService {
                 holdingSummary = new HoldingSummary(holding.getHoldingId(), holding.getHoldingName());
             }
             client = new LegalEntity(
-                    leReq.inn().trim(),
+                    normalizedInn,
                     leReq.ogrn().trim(),
                     leReq.kpp().trim(),
                     leReq.fullName().trim(),
@@ -108,7 +111,7 @@ public class ClientPersistenceService {
             );
         } else if (request instanceof IeCreateRequest ieReq) {
             client = new IndividualEntrepreneur(
-                    ieReq.inn().trim(),
+                    normalizedInn,
                     ieReq.ogrn().trim(),
                     ieReq.lastName().trim(),
                     ieReq.firstName().trim(),
@@ -138,7 +141,10 @@ public class ClientPersistenceService {
                     holdingSummary
             );
         } catch (DataIntegrityViolationException ex) {
-            throw new DuplicateClientException("Client with INN already exists");
+            if (isUniqueInnViolation(ex)) {
+                throw new DuplicateClientException("Client with INN already exists");
+            }
+            throw ex;
         }
     }
 
@@ -193,13 +199,31 @@ public class ClientPersistenceService {
         }
     }
 
+    /**
+     * Reassigns client ownership safely under concurrency and partial unique index {@code uq_active_manager_per_client}:
+     * locks the {@link Client} row ({@code FOR UPDATE}), flushes JPQL deactivation of any active assignment first,
+     * and only then inserts the new active assignment.
+     */
     @Transactional
     public ClientResponse assignManager(String inn, ManagerAssignRequest request) {
-        Client client = clientRepository.findByInnWithAssignments(inn)
+        String normalizedInn = inn.trim();
+        Client lockedClient = clientRepository.findByInnForUpdate(normalizedInn)
                 .orElseThrow(() -> new ClientNotFoundException("Client not found"));
-        client.assignActiveManager(request.managerTabNumber().trim(), request.departmentCode().trim());
-        clientRepository.saveAndFlush(client);
-        return toSingleClientResponse(client);
+
+        managerAssignmentRepository.deactivateActiveByClientId(lockedClient.getClientId());
+
+        // Reload full Client subtype into the cleared persistence context before creating the assignment
+        // so Hibernate never caches a base Client$HibernateProxy for subsequent polymorphic mapping.
+        Client reloaded = clientRepository.findByInnWithAssignments(normalizedInn)
+                .orElseThrow(() -> new ClientNotFoundException("Client not found"));
+        ManagerAssignment newAssignment = new ManagerAssignment(
+                reloaded,
+                request.managerTabNumber().trim(),
+                request.departmentCode().trim()
+        );
+        ManagerAssignment savedAssignment = managerAssignmentRepository.saveAndFlush(newAssignment);
+        HoldingSummary holdingSummary = resolveHoldingSummary(reloaded);
+        return ClientMapper.toResponse(reloaded, savedAssignment, holdingSummary);
     }
 
     @Transactional(readOnly = true)
@@ -243,6 +267,9 @@ public class ClientPersistenceService {
 
     @Transactional
     public HoldingResponse createHolding(HoldingCreateRequest request) {
+        if (request.headCompanyId() != null && !clientRepository.existsById(request.headCompanyId())) {
+            throw new ClientNotFoundException("Head company client not found: " + request.headCompanyId());
+        }
         Holding holding = new Holding(request.holdingName().trim(), request.headCompanyId());
         Holding saved = holdingRepository.saveAndFlush(holding);
         return new HoldingResponse(
@@ -261,19 +288,22 @@ public class ClientPersistenceService {
     }
 
     private ClientResponse toSingleClientResponse(Client client) {
-        HoldingSummary holdingSummary = null;
+        return ClientMapper.toResponse(
+                client,
+                client.findActiveManagerAssignment().orElse(null),
+                resolveHoldingSummary(client)
+        );
+    }
+
+    private HoldingSummary resolveHoldingSummary(Client client) {
         if (client instanceof LegalEntity le && le.getHolding() != null) {
             List<Object[]> summaries = clientRepository.findHoldingSummariesByClientIds(List.of(client.getClientId()));
             if (!summaries.isEmpty()) {
                 Object[] row = summaries.get(0);
-                holdingSummary = new HoldingSummary((UUID) row[1], (String) row[2]);
+                return new HoldingSummary((UUID) row[1], (String) row[2]);
             }
         }
-        return ClientMapper.toResponse(
-                client,
-                client.findActiveManagerAssignment().orElse(null),
-                holdingSummary
-        );
+        return null;
     }
 
     private Map<UUID, HoldingSummary> loadHoldingSummariesIfNeeded(List<Client> pageClients, List<UUID> clientIds) {
@@ -289,5 +319,25 @@ public class ClientPersistenceService {
             result.put((UUID) row[0], new HoldingSummary((UUID) row[1], (String) row[2]));
         }
         return result;
+    }
+
+    private static boolean isUniqueInnViolation(Throwable ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof ConstraintViolationException cve) {
+                String constraint = cve.getConstraintName();
+                if ("23505".equals(cve.getSQLState())
+                        && (constraint == null || constraint.toLowerCase().contains("inn"))) {
+                    return true;
+                }
+            } else if (cursor instanceof SQLException sqlEx) {
+                if ("23505".equals(sqlEx.getSQLState())
+                        && (sqlEx.getMessage() == null || sqlEx.getMessage().toLowerCase().contains("inn"))) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 }

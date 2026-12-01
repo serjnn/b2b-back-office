@@ -5,6 +5,7 @@ import com.corpbank.client.dto.HoldingResponse;
 import com.corpbank.client.service.ClientPersistenceService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -26,6 +27,7 @@ public class HoldingController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('ADMIN', 'ANALYST')")
     public HoldingResponse createHolding(@Valid @RequestBody HoldingCreateRequest request) {
         return persistenceService.createHolding(request);
     }

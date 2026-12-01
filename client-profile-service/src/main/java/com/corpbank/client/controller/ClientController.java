@@ -3,12 +3,14 @@ package com.corpbank.client.controller;
 import com.corpbank.client.dto.ClientCreateRequest;
 import com.corpbank.client.dto.ClientResponse;
 import com.corpbank.client.dto.ManagerAssignRequest;
-import com.corpbank.client.security.UserPrincipal;
 import com.corpbank.client.service.ClientService;
 import com.corpbank.common.pagination.CursorPageResponse;
+import com.corpbank.common.security.CorpBankPrincipal;
+import com.corpbank.common.validation.ValidInn;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Pattern;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,7 +40,7 @@ public class ClientController {
     @ResponseStatus(HttpStatus.CREATED)
     public ClientResponse createClient(
             @Valid @RequestBody ClientCreateRequest request,
-            @AuthenticationPrincipal UserPrincipal principal) {
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
         return clientService.createClient(request, principal);
     }
 
@@ -46,25 +48,28 @@ public class ClientController {
     public ClientResponse getClientByInn(
             @PathVariable
             @Pattern(regexp = "^(\\d{10}|\\d{12})$", message = "INN must be 10 or 12 digits")
+            @ValidInn
             String inn,
-            @AuthenticationPrincipal UserPrincipal principal) {
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
         return clientService.getClientByInn(inn, principal);
     }
 
     @GetMapping("/id/{clientId}")
     public ClientResponse getClientById(
             @PathVariable UUID clientId,
-            @AuthenticationPrincipal UserPrincipal principal) {
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
         return clientService.getClientById(clientId, principal);
     }
 
     @PutMapping("/{inn}/manager")
+    @PreAuthorize("hasAnyRole('ANALYST', 'UNDERWRITER', 'ADMIN', 'SYSTEM')")
     public ClientResponse assignManager(
             @PathVariable
             @Pattern(regexp = "^(\\d{10}|\\d{12})$", message = "INN must be 10 or 12 digits")
+            @ValidInn
             String inn,
             @Valid @RequestBody ManagerAssignRequest request,
-            @AuthenticationPrincipal UserPrincipal principal) {
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
         return clientService.assignManager(inn, request, principal);
     }
 
@@ -74,7 +79,7 @@ public class ClientController {
             @RequestParam(required = false) String segment,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "20") int limit,
-            @AuthenticationPrincipal UserPrincipal principal) {
+            @AuthenticationPrincipal CorpBankPrincipal principal) {
         return clientService.listClients(managerTabNumber, segment, cursor, limit, principal);
     }
 }
