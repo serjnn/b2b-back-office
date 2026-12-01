@@ -165,6 +165,37 @@ services:
     networks:
       - corp-bank-net
 
+  client-profile-service:
+    build:
+      context: .
+      dockerfile: client-profile-service/Dockerfile
+    container_name: corp-client-profile
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    environment:
+      DB_URL: jdbc:postgresql://corp-postgres:5432/corp_bank?currentSchema=client_profile
+      DB_USERNAME: profile_user
+      DB_PASSWORD: Pr0f1le_Usr2026!
+      REDIS_HOST: corp-redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: R3d1s_C@che2026!
+      MDM_BASE_URL: http://external-mocks-service:8085
+    depends_on:
+      corp-postgres:
+        condition: service_healthy
+      corp-redis:
+        condition: service_healthy
+      external-mocks-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/actuator/health | grep -q UP || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - corp-bank-net
+
 networks:
   corp-bank-net:
     name: corp-bank-net

@@ -18,11 +18,12 @@
   - *Notes:* Verified WebMvc + EmbeddedKafka tests (5/5 passed), live endpoints on `:8085`, Kafka partition assignment on `corp.deals.closed-0..5`, and Logback PII redaction (`inn=7707******`).
 
 ## Phase 2: `client-profile-service` (Port 8081)
-- [ ] Liquibase migrations (`client_profile` schema) and JPA entities (`Holding`, `Client`, `LegalEntity`, `IndividualEntrepreneur`, `ManagerAssignment`)
-- [ ] Polymorphic `ClientCreateRequest`, Jakarta Validation, RBAC headers (`X-User-Role`, `X-User-Tab`) & IDOR protection
-- [ ] Redis cache-aside (`client:card:{inn}`, TTL 20m), Feign fallback to MDM outside `@Transactional`, cursor pagination
-- [ ] Unit tests + Testcontainers (PostgreSQL + Redis + WireMock) + N+1 query count verification + `Dockerfile`
-- [ ] Phase 2 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+- [x] Liquibase migrations (`client_profile` schema) and JPA entities (`Holding`, `Client`, `LegalEntity`, `IndividualEntrepreneur`, `ManagerAssignment`)
+- [x] Polymorphic `ClientCreateRequest`, Jakarta Validation, RBAC headers (`X-User-Role`, `X-User-Tab`) & IDOR protection
+- [x] Redis cache-aside (`client:card:{inn}`, TTL 20m), Feign fallback to MDM outside `@Transactional`, cursor pagination
+- [x] Unit tests + Testcontainers (PostgreSQL + Redis + WireMock) + N+1 query count verification + `Dockerfile`
+- [x] Phase 2 Gate: Tests pass, container starts in `docker compose`, `/actuator/health` returns `UP`
+  - *Notes:* Verified keyset cursor pagination without `OFFSET` (<= 2 SQL statements per page via Hibernate `Statistics`), IDOR blocking even on Redis cache hit, live MDM fallback against `external-mocks-service`, and `reporting_user` SELECT grant.
 
 ## Phase 3: `deal-application-service` (Port 8082)
 - [ ] Liquibase migrations (`deals` schema) and JPA entities (`Deal`, `DealStatusHistory`, `OutboxEvent`)
