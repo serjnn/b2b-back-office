@@ -2,11 +2,13 @@ package com.corpbank.integration;
 
 import com.corpbank.common.security.CorpBankJwtSupport;
 import com.corpbank.common.security.CorpBankPrincipal;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.cloud.contract.wiremock.AutoConfigureWireMock;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -24,7 +26,7 @@ import java.util.UUID;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
-import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -32,17 +34,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "corp.security.jwt-hmac-secret=" + IntegrationGatewaySecurityJwtIntegrationTest.JWT_SECRET,
-        "corp.verification.external-mocks-base-url=http://localhost:${wiremock.server.port}",
-        "corp.verification.client-profile-base-url=http://localhost:${wiremock.server.port}",
-        "corp.verification.deal-application-base-url=http://localhost:${wiremock.server.port}",
         "spring.kafka.listener.auto-startup=false"
 })
 @AutoConfigureMockMvc
-@AutoConfigureWireMock(port = 0)
 @Testcontainers
 class IntegrationGatewaySecurityJwtIntegrationTest {
 
     static final String JWT_SECRET = "corp-bank-ig-jwt-test-secret-2026-min-32-bytes";
+
+    static final WireMockServer WIREMOCK = new WireMockServer(WireMockConfiguration.wireMockConfig().dynamicPort());
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine")
@@ -62,6 +62,12 @@ class IntegrationGatewaySecurityJwtIntegrationTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
+        if (!WIREMOCK.isRunning()) {
+            WIREMOCK.start();
+        }
+        registry.add("corp.verification.external-mocks-base-url", () -> "http://localhost:" + WIREMOCK.port());
+        registry.add("corp.verification.client-profile-base-url", () -> "http://localhost:" + WIREMOCK.port());
+        registry.add("corp.verification.deal-application-base-url", () -> "http://localhost:" + WIREMOCK.port());
         registry.add("spring.datasource.url", () -> POSTGRES.getJdbcUrl() + "&currentSchema=audit");
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
@@ -71,13 +77,21 @@ class IntegrationGatewaySecurityJwtIntegrationTest {
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
     }
 
+    @AfterAll
+    static void stopWireMock() {
+        if (WIREMOCK.isRunning()) {
+            WIREMOCK.stop();
+        }
+    }
+
     @Autowired
     private MockMvc mockMvc;
 
     @Test
     void shouldRejectHeaderSpoofingAndEnforceJwtIdorAndActuatorLockdown() throws Exception {
         UUID dealId = UUID.randomUUID();
-        stubFor(get(urlEqualTo("/api/v1/deals/" + dealId))
+        WIREMOCK.stubFor(get(urlEqualTo("/api/v1/deals/" + dealId))
+                .withHeader(HttpHeaders.AUTHORIZATION, matching("Bearer .+"))
                 .willReturn(aResponse().withHeader("Content-Type", "application/json")
                         .withBody("{\"dealId\":\"" + dealId + "\",\"clientId\":\"" + UUID.randomUUID() + "\",\"productType\":\"CREDIT_LINE\",\"requestedAmount\":1000000,\"managerTabNumber\":\"MGR001\"}")));
 
